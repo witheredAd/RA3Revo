@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.jpg" alt="RA3Revo — Multi-Core Engine & Toolkit" width="100%">
+  <img src="assets/banner.png" alt="RA3Revo — Multi-Core Engine & Toolkit" width="100%">
 </p>
 
 # RA3Revo
