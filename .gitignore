@@ -1,0 +1,20 @@
+# Build outputs & binaries
+*.dll
+*.exe
+*.obj
+*.lib
+*.exp
+*.pdb
+*.ilk
+
+# Runtime profiler logs & benchmark captures
+engine/ra3revo_profile.log
+engine/ra3revo_frames.csv
+benchmarks/*.log
+benchmarks/*.csv
+benchmarks/*.RA3Replay
+
+# Python cache
+__pycache__/
+*.pyc
+.venv/
