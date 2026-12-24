@@ -17,11 +17,11 @@ This document explains every runtime modification performed by `engine/RA3RevoEn
 - `.rdata` vtable slot hooks (e.g., `GameEngine::update`, `GameLogic::update`, `CollisionManager::update`, `PathfindSystem::update`)
 - Verified 5-byte `E8`/`E9` call-site patches with original-byte verification (`applyBytesPatch`), all cleanly reverted on `DLL_PROCESS_DETACH`.
 
-Because hooks target `ra3_1.12.game` vtables and verified call sites rather than overwriting mod trampolines, it coexists cleanly with **Corona Mod** (`RA3LuaBridge.dll` / `EnhancerCorona.dll`) and **RA3BattleNet** (`NativeDll.dll` — all 41 hooks verified zero-conflict against RA3BattleNet's 139 memory patches, including avoiding `0x00859DFC` used by `pause_base_markers.ixx`).
+Because hooks target `ra3_1.12.game` vtables and verified call sites rather than overwriting mod trampolines, it coexists cleanly with **Corona Mod** (`RA3LuaBridge.dll` / `EnhancerCorona.dll`) and **RA3BattleNet** (`NativeDll.dll` — all 44 hooks verified zero-conflict against RA3BattleNet's 139 memory patches, including avoiding `0x00859DFC` used by `pause_base_markers.ixx`).
 
 ---
 
-## 3. The 6 Bit-Exact Equivalent Optimizations (`F8`)
+## 3. The 8 Bit-Exact Equivalent Optimizations (`F8`)
 
 ### 3.1 5-Core `CollisionManager` Stage 1 Reset (`0x00998010`)
 - **Implementation**: `parallelStage1ResetChunk` + `runParallelStage1Reset` (`engine/RA3RevoEngine.cpp`)
@@ -72,6 +72,21 @@ Because hooks target `ra3_1.12.game` vtables and verified call sites rather than
 ### 3.6 SSE2 `Team::update` Fast-Skip (`0x00842D90`)
 - **Implementation**: `Hook_Team_Update`
 - Replaces the 32-byte scalar zero scan over `[team + 0x34 .. 0x53]` with two 128-bit SSE2 loads (`_mm_loadu_si128` + `_mm_or_si128`).
+
+### 3.7 5-Core Deterministic AI Tactical Target Acquisition (`0x008C8E60` / `0x0089BF30`)
+- **Implementation**: `Hook_Strat_8C8E60` (vtable slot `0x00C60DE4`), `getOrBuildZoneCandSlice`, `findBestTargetFast`, `parallelStratTargetChunk`
+- **Vanilla bottleneck**: Inside `AIStrategyMgr.Sub1`, `0x008C8E60` calls `0x0089BF30` for **every idle unit** in every tactical squad. Each call walks enemy unit (`0x0D`) and structure (`0x0A`) red-black trees (`0x4E02A0`), acquires the global `0xCD8D80` mutex and runs a 32-bit `DIV` hash lookup per candidate, and calls `AITargetHandler::canTarget (0x007FE650)` *before* checking squared distance.
+- **Acceleration**:
+  - Builds a lock-free per-tick flat `ZoneCandCache` (`{obj, x, y, z}`) ONCE per `(SimFrame, zoneId)` shared across all AI players, pre-filtering dead/untargetable objects.
+  - Prunes by exact IEEE-754 distance (`((dz*dz) + (dy*dy)) + (dx*dx)`) **before** calling audited read-only `0x007FE650`, eliminating ~90%+ of `canTarget` calls while preserving exact tie-breaking order across equal-priority zone tiers.
+  - Evaluates idle squad members in parallel across 5 cores (`parallelStratTargetChunk`) and commits orders (`0x00571F60` + `0x008B39F0`) sequentially on the Main Thread in exact squad member order (**`10.4×` faster per call**, **`3.0×` faster `AI.StrategyMgr`**).
+
+### 3.8 Lock-Free Per-Tick Enemy Composition Cache for `AIBuildMgr` (`0x008939C0`)
+- **Implementation**: `Hook_BldScore_8939C0` (call sites `0x008C5086` and `0x008C513F`), `getOrBuildPlayerCompSnap`, `getOrBuildSkirmishComp`
+- **Vanilla bottleneck**: `Bld.sub_8C4FB0` scores multiple buildable templates per AI player per tick by calling `0x008939C0`. Every single call rebuilds `myArmyComp`, `enemyUnitsComp`, and `enemyStructsComp` from scratch — walking all enemy `0x0D` and `0x2E` RB-trees and locking global `0xCD8D80` per object — even though none of those compositions depend on the candidate template.
+- **Acceleration**:
+  - Builds a lock-free per-tick `PlayerUnitCache` (unit coords + pre-aggregated structure template histograms) shared across all AI players.
+  - Builds `myArmyComp`, `enemyUnitsComp`, and `enemyStructsComp` ONCE per AI player per tick, reuses them across all scored templates, and frees all temporary trees via RA3's own `0x005C7050` at the end of `Hook_TheAIUpdate` (**`4.2×` faster `Bld.sub_8C4FB0`**, **`3.3×` faster `AI.BuildMgr`**, bit-exact IEEE-754 float parity).
 
 ---
 

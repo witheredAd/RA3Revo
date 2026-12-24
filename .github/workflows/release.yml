@@ -143,9 +143,11 @@ jobs:
 
             《命令与征服：红色警戒 3》（1.12）确定性多核引擎加速器与实时性能分析器，全面兼容 **原版 1.12**、**日冕 Mod** 与 **RA3 战网**（已实测兼容战网 8 人图与阵营拓展）。
 
-            ### 核心特性
-            - **大幅提升后期帧率**：大规模会战实测最高提速 **`3.63×`**（`6.5 → 23.7 FPS`），碰撞与单位更新热点提速 **`5–10×`**
-            - **100% 确定性等价加速**：核心多核引擎优化不改变游戏逻辑，已通过 **1,046 万次** 实机逐字节影子校验（`0` 分歧）
+            ### 核心特性与本次更新（v0.1.1）
+            - **新增 5 核确定性 AI 战略索敌引擎（Phase 5A）**：`AIStrategyMgr` 提速 **`3.0×`**（核心函数 `0x008C8E60` 单次 **`10.4×`**），全 AI 共享区域候选缓存 + 距离优先剪枝 + 5 核并行评分 + 主线程严格原序提交
+            - **新增无锁敌军构成共享缓存（Phase 5B）**：`AIBuildMgr` 提速 **`3.3×`**（`0x008939C0` **`4.2×`**），消除每帧反复遍历敌方红黑树与 `0xCD8D80` 全局锁，整个 **`TheAI::update` 提速 `2.40×`**
+            - **大幅提升后期帧率**：大规模会战实测最高提速 **`3.69×`**（`6.5 → 24.0 FPS`），碰撞与单位更新热点提速 **`5–10×`**
+            - **100% 确定性等价加速**：核心多核引擎优化不改变游戏逻辑，已通过 **1,189 万次** 实机逐字节/逐比特影子校验（`0` 分歧）
             - **开箱即用**：解压即可运行，无需额外安装运行库；内置崩溃诊断日志与高频快捷键切换保护
 
             ### 使用方法
@@ -161,9 +163,11 @@ jobs:
 
             Deterministic multi-core engine accelerator and real-time profiler for **Command & Conquer: Red Alert 3 (1.12)** — compatible with **Vanilla 1.12**, **Corona Mod**, and **RA3BattleNet** (including 8-player maps and Faction Expansion).
 
-            ### Highlights
-            - **Up to `3.63×` higher FPS** in heavy late-game battles (`6.5 → 23.7 FPS`), with **`5–10×` faster** collision & unit-update hotspots
-            - **100% bit-exact deterministic engine acceleration** — verified across **10,468,461** live shadow checks with **0 mismatches**
+            ### Highlights & What's New in v0.1.1
+            - **New 5-Core Deterministic AI Tactical Target Engine (Phase 5A)**: **`3.0×` faster** `AI.StrategyMgr` (**`10.4×`** per call on `0x008C8E60`), using a lock-free per-tick shared zone candidate cache, distance-first pruning, 5-core parallel target scoring, and exact-order Main Thread commit
+            - **New Lock-Free Enemy Composition Cache (Phase 5B)**: **`3.3×` faster** `AI.BuildMgr` (**`4.2×`** on `0x008939C0`), cutting overall **`TheAI::update` by `2.40×`**
+            - **Up to `3.69×` higher FPS** in heavy late-game battles (`6.5 → 24.0 FPS`), with **`5–10×` faster** collision & unit-update hotspots
+            - **100% bit-exact deterministic engine acceleration** — verified across **11,893,323** live shadow checks with **0 mismatches**
             - **Ready to run out of the box** — no extra runtime dependencies required, with built-in crash diagnostics
 
             ### Usage

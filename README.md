@@ -10,10 +10,10 @@
 
 **Deterministic multi-core engine accelerator and real-time profiler for Command & Conquer: Red Alert 3 (1.12).**
 
-Late-game Red Alert 3 (especially heavy PVE custom maps, 8-player matches, and Corona Mod) collapses to single-digit FPS on modern CPUs because the 2008 single-threaded engine spends >75% of every simulation tick inside redundant collision callbacks, O(N²) `AIGroup` rebuilds, and cell-passability scans. **RA3Revo** eliminates that waste and offloads collision work across **5 CPU cores** while preserving **100% bit-exact simulation determinism**.
+Late-game Red Alert 3 (especially heavy PVE custom maps, 8-player matches, and Corona Mod) collapses to single-digit FPS on modern CPUs because the 2008 single-threaded engine spends >75% of every simulation tick inside redundant collision callbacks, O(N²) `AIGroup` rebuilds, cell-passability scans, and repetitive AI target/composition loops. **RA3Revo** eliminates that waste and offloads collision and AI targeting work across **5 CPU cores** while preserving **100% bit-exact simulation determinism**.
 
-- **Up to `3.63×` higher FPS** (`6.5 → 23.7 FPS`) and **`5–10×` faster** collision & unit-update hotspots
-- **100% bit-exact deterministic engine acceleration** — verified across **10,468,461** live shadow checks with **0 mismatches**
+- **Up to `3.69×` higher FPS** (`6.5 → 24.0 FPS`), **`5–10×` faster** collision & unit-update hotspots, and **`2.4×` faster** Skirmish AI (`TheAI::update`)
+- **100% bit-exact deterministic engine acceleration** — verified across **11,893,323** live shadow checks with **0 mismatches**
 - **Compatible with Vanilla 1.12, Corona Mod, and RA3BattleNet** — verified zero-conflict alongside Corona Mod and RA3BattleNet (including 8-player maps & Faction Expansion)
 - **Non-invasive** — runtime loader with clean unload and built-in crash diagnostics
 
@@ -24,12 +24,12 @@ Late-game Red Alert 3 (especially heavy PVE custom maps, 8-player matches, and C
 
 ## Performance at a Glance
 
-> **`6.5 → 23.7 FPS` (`3.63×`)** · **Collision Stage 3: `10.0×` faster** · **Unit AI Update: `6.2×` faster** · **`10.46M` live checks, `0` mismatches**
+> **`6.5 → 24.0 FPS` (`3.69×`)** · **Collision Stage 3: `10.0×` faster** · **Unit AI: `6.2×` faster** · **Skirmish AI: `2.4×` faster** · **`11.89M` live checks, `0` mismatches**
 
 | Scenario | Battlefield Load | Baseline | With RA3Revo | Speedup |
 |---|---|---:|---:|---:|
-| `stress_seed_origin` (Vanilla 1.12) | ~7.5k modules · ~42k pairs | `6.52 FPS` | **`23.67 FPS`** | **`3.63×`** |
-| `seed_origin_phase3` (Vanilla 1.12) | ~7.0k modules · ~57k pairs | `9.87 FPS` | **`22.29 FPS`** | **`2.26×`** |
+| `stress_seed_origin` (Vanilla 1.12) | ~7.5k modules · ~42k pairs | `6.52 FPS` | **`24.03 FPS`** | **`3.69×`** |
+| `seed_origin_phase3` (Vanilla 1.12) | ~7.0k modules · ~57k pairs | `9.87 FPS` | **`22.70 FPS`** | **`2.30×`** |
 | Live RA3BattleNet Match (Extreme Late-Game) | ~13.7k modules · ~39k pairs | `3.60 FPS` (Off) | **`7.70 FPS`** (On) | **`2.14×`** |
 
 ### Per-Function Optimization Speedup
@@ -41,6 +41,9 @@ Late-game Red Alert 3 (especially heavy PVE custom maps, 8-player matches, and C
 | `AIUpdateInterface::update` (`0x007D9F10`) *(total)* | Combined `AIGroup` reuse + `0x69D240` passability acceleration | `51.8 → 8.4 µs/call` (13.7k mods)<br>`29.0 → 6.3 µs/call` (7.5k mods) | **`4.6× – 6.2×`** |
 | ↳ `SquadGroup` rebuild (`0x0070CAC0`) | Per-tick `Team` `AIGroup` reuse with exact `m_nextGroupID` parity | Eliminates O(N²) heap thrash (`99.7%` hit rate) | **`52×`** |
 | ↳ `isGoalCellPassable` (`0x0069D240`) | Early-exit + per-unit dedup (`0x690680`) + `0x69C160` short-circuit | Skips ~85% of redundant grid & building scans | **`4× – 13×`** |
+| `TheAI::update` (`0x007EF530`) *(Skirmish AI total)* | 5-core tactical targeting + lock-free shared enemy composition caches | `11.88 → 4.95 ms/tick` (`seed_origin_phase3`) | **`2.40×`** |
+| ↳ `AIStrategyMgr` targeting (`0x008C8E60` / `0x0089BF30`) | Per-tick shared `ZoneCandCache` + distance-first pruning + 5-core squad target search | `1.754 → 0.583 ms/AI` (`191.7 → 18.5 µs/call`) | **`3.0×` (`10.4×`/call)** |
+| ↳ `AIBuildMgr` scoring (`0x008C4FB0` / `0x008939C0`) | Lock-free per-tick enemy unit/struct composition cache shared across all AIs | `0.708 → 0.215 ms/AI` (`0.534 → 0.127 ms` inner) | **`3.3×` (`4.2×` inner)** |
 | `Team::update` (`0x00842D90`) | 2×128-bit SSE2 zero-condition fast-skip | Fast-skips `99%+` of inactive team checks | **Near-zero cost** |
 
 > Full 4-way benchmark tables, live shadow determinism logs, and reproduction scripts are in **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**.
