@@ -18,7 +18,7 @@ Late-game Red Alert 3 (especially heavy PVE custom maps, 8-player matches, and C
 - **Non-invasive** — runtime DLL injection with clean unload and built-in crash diagnostics
 
 > [!WARNING]
-> **Multiplayer Lockstep Notice:** Red Alert 3 uses peer-to-peer **deterministic lockstep** (no authoritative host). In multiplayer matches, all players must load RA3Revo together — see [Live Hotkeys & Multiplayer Lockstep](#3-live-hotkeys--multiplayer-lockstep).
+> **Multiplayer Lockstep Notice:** Red Alert 3 uses peer-to-peer **deterministic lockstep** (no authoritative host). In multiplayer matches, all players must load RA3Revo together — see [Live Hotkeys & Multiplayer Lockstep](#live-hotkeys--multiplayer-lockstep).
 
 ---
 
@@ -49,17 +49,19 @@ Late-game Red Alert 3 (especially heavy PVE custom maps, 8-player matches, and C
 
 ## Quick Start
 
-### 1. Build (Windows, MSVC 2022 x86)
+### Option A: Download Prebuilt Release (Recommended)
+1. Download the latest `RA3Revo-*-win-x86.zip` from **[GitHub Releases](https://github.com/witheredAd/RA3Revo/releases)** (built automatically from public source by GitHub Actions, with `SHA256SUMS.txt`; zero VC++ runtime required).
+2. Extract and double-click **`run_profiler.bat`** — you can start it **either before or after** launching Red Alert 3 1.12 (Vanilla, Corona Launcher, or **RA3BattleNet**); it automatically waits for and attaches to the game process, streaming live metrics to `ra3revo_profile.log`.
+
+> Note: Because `ra3revo_inject.exe` is an unsigned DLL injector, Windows Defender / AV may flag it as a false positive. Verify via `SHA256SUMS.txt` or build from source below.
+
+### Option B: Build from Source (Windows, MSVC 2022/2019 x86)
 ```powershell
 powershell -ExecutionPolicy Bypass -File engine\build.ps1
 ```
-Outputs `engine\RA3RevoEngine.dll` and `engine\ra3revo_inject.exe`.
+Outputs `engine\RA3RevoEngine.dll` and `engine\ra3revo_inject.exe`, then double-click **`engine\run_profiler.bat`** (before or after starting the game).
 
-### 2. Run
-1. Launch **Red Alert 3 1.12** (Vanilla, Corona Launcher, or **RA3BattleNet**).
-2. Double-click **`engine\run_profiler.bat`** (auto-attaches to the game process and streams live metrics to `engine\ra3revo_profile.log`).
-
-### 3. Live Hotkeys & Multiplayer Lockstep
+### Live Hotkeys & Multiplayer Lockstep
 
 | Hotkey | Default | What It Does | Behavior-Equivalent? |
 |---|:-:|---|:-:|

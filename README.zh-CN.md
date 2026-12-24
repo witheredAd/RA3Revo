@@ -18,7 +18,7 @@
 - **无侵入运行** —— 运行时 DLL 注入，退出自动还原全部内存补丁，内置 VEH 崩溃定位日志
 
 > [!WARNING]
-> **联机帧同步提示**：红警 3 采用无主机 **P2P 确定性帧同步（Lockstep）**，联机时需所有玩家共同加载，详见 [快捷键与联机帧同步说明](#3-快捷键与联机帧同步说明)。
+> **联机帧同步提示**：红警 3 采用无主机 **P2P 确定性帧同步（Lockstep）**，联机时需所有玩家共同加载，详见 [快捷键与联机帧同步说明](#快捷键与联机帧同步说明)。
 
 ---
 
@@ -49,17 +49,19 @@
 
 ## 快速上手
 
-### 1. 编译（Windows，MSVC 2022 x86）
+### 方式一：直接下载预编译包（推荐）
+1. 前往 **[GitHub Releases](https://github.com/witheredAd/RA3Revo/releases)** 下载最新版 `RA3Revo-*-win-x86.zip`（由 GitHub Actions 从公开源码自动编译，附 `SHA256SUMS.txt`，静态链接免装 VC++ 运行库）。
+2. 解压后双击 **`run_profiler.bat`** —— **先开游戏或先开本脚本均可**（支持原版 1.12、日冕启动器、**RA3 战网**），程序会自动等待并注入游戏进程，实时性能与崩溃日志输出至 `ra3revo_profile.log`。
+
+> 提示：由于 `ra3revo_inject.exe` 为未签名的 DLL 注入器，Windows Defender 或杀软可能会误报。可通过 `SHA256SUMS.txt` 校验 GitHub Actions 官方产物，或按下方步骤自行源码编译。
+
+### 方式二：从源码编译（Windows，MSVC 2022/2019 x86）
 ```powershell
 powershell -ExecutionPolicy Bypass -File engine\build.ps1
 ```
-编译生成 `engine\RA3RevoEngine.dll` 与 `engine\ra3revo_inject.exe`。
+编译生成 `engine\RA3RevoEngine.dll` 与 `engine\ra3revo_inject.exe`，然后双击 **`engine\run_profiler.bat`** 即可（先开或后开游戏均可）。
 
-### 2. 运行
-1. 启动 **红色警戒 3（1.12）**（支持原版、日冕启动器、**RA3 战网**）。
-2. 双击 **`engine\run_profiler.bat`**（自动注入游戏进程，并将实时性能与状态输出到 `engine\ra3revo_profile.log`）。
-
-### 3. 快捷键与联机帧同步说明
+### 快捷键与联机帧同步说明
 
 | 快捷键 | 默认状态 | 功能说明 | 是否严格等价（不改逻辑） |
 |---|:-:|---|:-:|
