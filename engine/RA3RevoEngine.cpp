@@ -292,8 +292,6 @@ struct ObjCollMeta {
     uint32_t  tmplD4;
     uint32_t  selfPrio;
     uint32_t  waitLim;
-    float     maxSpd75C;
-    float     curSpd6DD;
     int8_t    crusherLv;
     int8_t    crushableLv;
     uint8_t   f1; // bit0=canAirHover, bit1=aiPermEarly, bit2=aiPermPostSt5, bit3=aiSpecSkipSelf,
@@ -385,6 +383,8 @@ Stage1ResetCtx g_stage1Ctx{};
 // Live Shadow Determinism Verifier (enabled via RA3REVO_VERIFY=1, zero overhead when off!)
 bool g_verifyEnabled = false;
 bool g_xrayEnabled   = false;
+bool g_stressToggle  = false;
+PVOID g_vehHandle    = nullptr;
 uint64_t g_verifyChecks      = 0;
 uint64_t g_verifyMismatches  = 0;
 uint64_t g_verifyBenign470   = 0;
@@ -550,50 +550,138 @@ inline void recordSample(BucketId id, int64_t dt) {
     s.calls++;
 }
 
+std::atomic<bool> g_crashLogged{false};
+thread_local int  g_inSafeProbe = 0;
+
+static LONG CALLBACK CrashVehHandler(EXCEPTION_POINTERS* ep) {
+    if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) return EXCEPTION_CONTINUE_SEARCH;
+    if (g_inSafeProbe > 0) return EXCEPTION_CONTINUE_SEARCH;
+
+    DWORD code = ep->ExceptionRecord->ExceptionCode;
+    if (code != EXCEPTION_ACCESS_VIOLATION &&
+        code != EXCEPTION_ILLEGAL_INSTRUCTION &&
+        code != EXCEPTION_INT_DIVIDE_BY_ZERO &&
+        code != EXCEPTION_PRIV_INSTRUCTION &&
+        code != EXCEPTION_STACK_OVERFLOW &&
+        code != 0xC0000409u /* STATUS_STACK_BUFFER_OVERRUN */) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+
+    if (g_crashLogged.exchange(true)) return EXCEPTION_CONTINUE_SEARCH;
+
+    if (g_logFile) {
+        CONTEXT* c = ep->ContextRecord;
+        uintptr_t eip = static_cast<uintptr_t>(c->Eip);
+        char modPath[MAX_PATH] = "<unknown>";
+        uintptr_t modOff = eip;
+        HMODULE hMod = nullptr;
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCSTR>(eip), &hMod) && hMod) {
+            GetModuleFileNameA(hMod, modPath, MAX_PATH);
+            modOff = eip - reinterpret_cast<uintptr_t>(hMod);
+        }
+        const char* baseName = modPath;
+        for (const char* p = modPath; *p; ++p) {
+            if (*p == '\\' || *p == '/') baseName = p + 1;
+        }
+
+        uintptr_t faultAddr = (code == EXCEPTION_ACCESS_VIOLATION && ep->ExceptionRecord->NumberParameters >= 2)
+            ? static_cast<uintptr_t>(ep->ExceptionRecord->ExceptionInformation[1]) : 0;
+        uintptr_t rwOp = (code == EXCEPTION_ACCESS_VIOLATION && ep->ExceptionRecord->NumberParameters >= 1)
+            ? static_cast<uintptr_t>(ep->ExceptionRecord->ExceptionInformation[0]) : 0;
+
+        fprintf(g_logFile,
+                "\n!!!!!!!!!!!!!!!!!!!! [RA3REVO CRASH CAUGHT] !!!!!!!!!!!!!!!!!!!!\n"
+                "Exception=0x%08lX (%s addr=0x%08X) | EIP=0x%08X (%s+0x%X)\n"
+                "TID=%lu (MainTID=%lu) | F7=%s F8=%s F9=%s | CollJobs=%u ObjMeta=%u\n"
+                "EAX=0x%08lX EBX=0x%08lX ECX=0x%08lX EDX=0x%08lX\n"
+                "ESI=0x%08lX EDI=0x%08lX EBP=0x%08lX ESP=0x%08lX\n"
+                "Stack[0..15]:",
+                code, (rwOp == 1 ? "WRITE" : (rwOp == 8 ? "EXEC" : "READ")),
+                static_cast<unsigned>(faultAddr),
+                static_cast<unsigned>(eip), baseName, static_cast<unsigned>(modOff),
+                GetCurrentThreadId(), g_mainThreadId,
+                g_pathUnlockEnabled.load() ? "ON" : "OFF",
+                g_multiCoreEnabled.load() ? "ON" : "OFF",
+                g_affinityEnabled.load() ? "ON" : "OFF",
+                g_collJobCount, g_objMetaCount,
+                c->Eax, c->Ebx, c->Ecx, c->Edx,
+                c->Esi, c->Edi, c->Ebp, c->Esp);
+        g_inSafeProbe++;
+        __try {
+            const uint32_t* sp = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(c->Esp));
+            for (int i = 0; i < 16; ++i) {
+                fprintf(g_logFile, " %08X", sp[i]);
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            fprintf(g_logFile, " <unreadable>");
+        }
+        g_inSafeProbe--;
+        fprintf(g_logFile, "\n!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\n");
+        fflush(g_logFile);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 // ---------------------------------------------------------------------------
 // Safe memory helpers & reversible patching
 // ---------------------------------------------------------------------------
 static bool safeReadPtr(uintptr_t addr, uintptr_t* out) {
+    bool ok = false;
+    g_inSafeProbe++;
     __try {
         *out = *reinterpret_cast<uintptr_t*>(addr);
-        return true;
+        ok = true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
+        ok = false;
     }
+    g_inSafeProbe--;
+    return ok;
 }
 
 static bool safeReadU32(uintptr_t addr, uint32_t* out) {
+    bool ok = false;
+    g_inSafeProbe++;
     __try {
         *out = *reinterpret_cast<uint32_t*>(addr);
-        return true;
+        ok = true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
+        ok = false;
     }
+    g_inSafeProbe--;
+    return ok;
 }
 
 static bool safeWriteU32(uintptr_t addr, uint32_t val) {
+    bool ok = false;
+    g_inSafeProbe++;
     __try {
         *reinterpret_cast<uint32_t*>(addr) = val;
-        return true;
+        ok = true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
+        ok = false;
     }
+    g_inSafeProbe--;
+    return ok;
 }
 
 static void safeReadPlayerName(uintptr_t player, char outBuf[32]) {
     outBuf[0] = '\0';
+    g_inSafeProbe++;
     __try {
         const char* p = *reinterpret_cast<const char**>(player + ra3::OFF_Player_NameAsciiPtr);
-        if (!p) return;
-        for (int i = 0; i < 31; ++i) {
-            char c = p[i];
-            if (c == '\0') { outBuf[i] = '\0'; return; }
-            outBuf[i] = (c >= 32 && c < 127) ? c : '?';
+        if (p) {
+            for (int i = 0; i < 31; ++i) {
+                char c = p[i];
+                if (c == '\0') { outBuf[i] = '\0'; break; }
+                outBuf[i] = (c >= 32 && c < 127) ? c : '?';
+            }
+            outBuf[31] = '\0';
         }
-        outBuf[31] = '\0';
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         outBuf[0] = '\0';
     }
+    g_inSafeProbe--;
 }
 
 struct BytePatch {
@@ -920,6 +1008,7 @@ void parallelStage1ResetChunk(uint32_t chunkIdx, void* ctxPtr) {
             uintptr_t next = *reinterpret_cast<uintptr_t*>(pair + 0x30);
             uintptr_t nA   = *reinterpret_cast<uintptr_t*>(pair + 0x00);
             uintptr_t nB   = *reinterpret_cast<uintptr_t*>(pair + 0x04);
+            if (!nA || !nB) { pair = next; continue; }
             if (*reinterpret_cast<uint32_t*>(nA + 0x14) != 0 || *reinterpret_cast<uint32_t*>(nB + 0x14) != 0) {
                 if (*reinterpret_cast<uintptr_t*>(nA + 0x04) != 0 && *reinterpret_cast<uintptr_t*>(nB + 0x04) != 0) {
                     *reinterpret_cast<uint32_t*>(pair + 0x10) = 0;
@@ -1026,12 +1115,22 @@ void parallelObjMetaChunk(uint32_t chunkIdx, void* ctxPtr) {
         m.crushMod = 0;
         m.goalObj  = nullptr;
         m.objId    = *reinterpret_cast<uint32_t*>(obj + 0xDC);
+        m.waitLim  = 0;
+        if (!tmpl) {
+            m.tmplC0 = m.tmplCC = m.tmplD4 = 0;
+            m.selfPrio = 0;
+            m.crusherLv = 0;
+            m.crushableLv = 0;
+            m.f1 = 0;
+            m.f2 = 0x80u;
+            continue;
+        }
         m.tmplC0   = *reinterpret_cast<uint32_t*>(tmpl + 0xC0);
         m.tmplCC   = *reinterpret_cast<uint32_t*>(tmpl + 0xCC);
         m.tmplD4   = *reinterpret_cast<uint32_t*>(tmpl + 0xD4);
-        m.waitLim  = 0;
 
-        uint32_t prio = *reinterpret_cast<uint32_t*>(*reinterpret_cast<uintptr_t*>(tmpl + 0x14) + 0x12C);
+        uintptr_t tmpl14 = *reinterpret_cast<uintptr_t*>(tmpl + 0x14);
+        uint32_t prio = tmpl14 ? *reinterpret_cast<uint32_t*>(tmpl14 + 0x12C) : 0u;
         if (((*reinterpret_cast<uint32_t*>(obj + 0x90)) >> 21) & 1u) prio += 100u;
         m.selfPrio = prio;
 
@@ -1046,7 +1145,10 @@ void parallelObjMetaChunk(uint32_t chunkIdx, void* ctxPtr) {
             size_t cnt = (endM - beg) >> 2;
             for (size_t k = 0; k < cnt; ++k) {
                 uintptr_t mod = reinterpret_cast<uintptr_t>(mods[k]);
-                uintptr_t fn  = *reinterpret_cast<uintptr_t*>(*reinterpret_cast<uintptr_t*>(mod));
+                if (!mod) continue;
+                uintptr_t vtMod = *reinterpret_cast<uintptr_t*>(mod);
+                if (!vtMod) { f2 |= 0x80u; continue; }
+                uintptr_t fn  = *reinterpret_cast<uintptr_t*>(vtMod);
                 if (fn == ra3::FN_AIUpdate_OnCollide) {
                     if (!m.aiMod) m.aiMod = mod;
                     else f2 |= 0x80u;
@@ -1060,7 +1162,8 @@ void parallelObjMetaChunk(uint32_t chunkIdx, void* ctxPtr) {
                     //   0x007A8B80 always returns false (100% no-op!)
                     //   0x00791FD0 returns false when [base+0x24]==[base+0x28] || [base+0x20]==0!
                     uintptr_t base4 = mod - 4;
-                    uintptr_t fn10 = *reinterpret_cast<uintptr_t*>(*reinterpret_cast<uintptr_t*>(base4) + 0x10);
+                    uintptr_t vt4 = *reinterpret_cast<uintptr_t*>(base4);
+                    uintptr_t fn10 = vt4 ? *reinterpret_cast<uintptr_t*>(vt4 + 0x10) : 0;
                     if (fn10 == 0x007A8B80u) {
                         // always no-op!
                     } else if (fn10 == 0x00791FD0u) {
@@ -1095,21 +1198,9 @@ void parallelObjMetaChunk(uint32_t chunkIdx, void* ctxPtr) {
         bool airHover = ((m.tmplC0 >> 14) & 1u) != 0;
         if (!airHover && loco) {
             uintptr_t locoTmpl = *reinterpret_cast<uintptr_t*>(loco + 0x04);
-            airHover = ((*reinterpret_cast<uint8_t*>(locoTmpl + 0x08) & 8u) != 0);
+            if (locoTmpl) airHover = ((*reinterpret_cast<uint8_t*>(locoTmpl + 0x08) & 8u) != 0);
         }
         if (airHover) f1 |= 0x01u;
-
-        // Precompute speeds ONCE per object for blockType==4 inline fast-path!
-        m.maxSpd75C = 0.0f;
-        m.curSpd6DD = 0.0f;
-        if (loco) {
-            m.maxSpd75C = reinterpret_cast<float(__thiscall*)(void*, void*)>(0x0075C8C0u)(
-                reinterpret_cast<void*>(loco), reinterpret_cast<void*>(obj));
-            float rawSpd = *reinterpret_cast<const float*>(loco + 0x38);
-            if (rawSpd > *reinterpret_cast<const float*>(0x00BE8B30u)) {
-                m.curSpd6DD = rawSpd;
-            }
-        }
 
         // AI invariants
         if (ai) {
@@ -1198,6 +1289,7 @@ inline void evalAIOnCollideMeta(const ObjCollMeta& ms, const ObjCollMeta& mo, Co
     if (otherId == *reinterpret_cast<uint32_t*>(mod + 0x158)) { out.aiMode = 0; return; }
 
     uintptr_t ai = ms.ai;
+    if (!ai) { out.aiMode = 1; return; }
     uintptr_t ignBeg = *reinterpret_cast<uintptr_t*>(ai + 0x474);
     uintptr_t ignEnd = *reinterpret_cast<uintptr_t*>(ai + 0x478);
     for (uintptr_t p = ignBeg; p < ignEnd; p += 0x14) {
@@ -1330,7 +1422,9 @@ inline void evalAIOnCollideMeta(const ObjCollMeta& ms, const ObjCollMeta& mo, Co
             auto* e = *reinterpret_cast<uintptr_t**>(ws + 0x28);
             for (auto* p = b; p < e; ++p) {
                 uintptr_t w = *p;
+                if (!w) continue;
                 uintptr_t vtW = *reinterpret_cast<uintptr_t*>(w);
+                if (!vtW) continue;
                 uintptr_t sl = reinterpret_cast<uintptr_t(__thiscall*)(void*)>(*reinterpret_cast<uintptr_t*>(vtW + 0x10))(reinterpret_cast<void*>(w));
                 if (sl) {
                     uintptr_t h2 = *reinterpret_cast<uintptr_t*>(sl + 0x90);
@@ -1396,14 +1490,7 @@ inline void evalAIOnCollideMeta(const ObjCollMeta& ms, const ObjCollMeta& mo, Co
 
     out.aiMode    = 2;
     out.blockType = static_cast<uint8_t>(blockType);
-    uint8_t dFlags = (otherMov ? 1u : 0u) | ((rel == 2u) ? 2u : 0u) | (onCooldown ? 4u : 0u) | (vehVsInf ? 8u : 0u);
-    if (blockType == 4u && !vehVsInf && (ms.f1 & 0x80u)) {
-        if (*reinterpret_cast<uintptr_t*>(ai + 0x21C) != 0 &&
-            *reinterpret_cast<uintptr_t*>(otherAI + 0x21C) != 0) {
-            dFlags |= 0x10u; // bit4 = b4FastCapValid!
-        }
-    }
-    out.dirFlags  = dFlags;
+    out.dirFlags  = (otherMov ? 1u : 0u) | ((rel == 2u) ? 2u : 0u) | (onCooldown ? 4u : 0u) | (vehVsInf ? 8u : 0u);
     out.selfPrio  = selfPrio;
     out.otherPrio = otherPrio;
 }
@@ -1813,6 +1900,7 @@ void __fastcall Hook_AIUpd_70CAC0(void* self, void*) {
     if (base[0x08] != 0 || base[0x0A] != 0) return;
 
     uintptr_t ai = *reinterpret_cast<uintptr_t*>(self);
+    if (!ai) return;
     if (base[0x09] == 0) {
         uintptr_t vtAI = *reinterpret_cast<uintptr_t*>(ai);
         if (reinterpret_cast<FnBoolThiscall>(*reinterpret_cast<uintptr_t*>(vtAI + 0x208))(reinterpret_cast<void*>(ai)) &&
@@ -1823,10 +1911,11 @@ void __fastcall Hook_AIUpd_70CAC0(void* self, void*) {
     }
 
     uintptr_t obj = *reinterpret_cast<uintptr_t*>(ai + 0x08);
+    if (!obj) return;
     uintptr_t team = *reinterpret_cast<uintptr_t*>(obj + 0x414);
     if (team && *reinterpret_cast<uint32_t*>(team + 0x1F8) == 0) {
         uintptr_t player = *reinterpret_cast<uintptr_t*>(obj + 0x418);
-        team = *reinterpret_cast<uintptr_t*>(player + 0xAC);
+        team = player ? *reinterpret_cast<uintptr_t*>(player + 0xAC) : 0;
     }
 
     uint32_t curFrame = readSimFrame();
@@ -1841,8 +1930,10 @@ void __fastcall Hook_AIUpd_70CAC0(void* self, void*) {
             for (uint32_t i = 0; i < g_teamGrpCacheCount; ++i) {
                 if (g_teamGrpCache[i].team == team && g_teamGrpCache[i].group == objGrp) {
                     uintptr_t memList = *reinterpret_cast<uintptr_t*>(team + 0x10);
+                    if (!memList) break;
                     auto* vec = reinterpret_cast<uintptr_t**>(
                         reinterpret_cast<void*(__thiscall*)(void*)>(0x008351E0u)(reinterpret_cast<void*>(memList)));
+                    if (!vec) break;
                     uintptr_t vBytes = reinterpret_cast<uintptr_t>(vec[1]) - reinterpret_cast<uintptr_t>(vec[0]);
                     if (vBytes == g_teamGrpCache[i].vecBytes) {
                         uintptr_t theAI = *reinterpret_cast<uintptr_t*>(0x00CE8908u);
@@ -1902,20 +1993,24 @@ void __fastcall Hook_AIUpd_70CAC0(void* self, void*) {
         uintptr_t newGrp = *reinterpret_cast<uintptr_t*>(obj + 0x238);
         if (newGrp != 0 && newGrp != prevGrp) {
             uintptr_t memList = *reinterpret_cast<uintptr_t*>(team + 0x10);
-            auto* vec = reinterpret_cast<uintptr_t**>(
-                reinterpret_cast<void*(__thiscall*)(void*)>(0x008351E0u)(reinterpret_cast<void*>(memList)));
-            uintptr_t vBytes = reinterpret_cast<uintptr_t>(vec[1]) - reinterpret_cast<uintptr_t>(vec[0]);
-            bool updated = false;
-            for (uint32_t i = 0; i < g_teamGrpCacheCount; ++i) {
-                if (g_teamGrpCache[i].team == team) {
-                    g_teamGrpCache[i].group = newGrp;
-                    g_teamGrpCache[i].vecBytes = vBytes;
-                    updated = true;
-                    break;
+            if (memList) {
+                auto* vec = reinterpret_cast<uintptr_t**>(
+                    reinterpret_cast<void*(__thiscall*)(void*)>(0x008351E0u)(reinterpret_cast<void*>(memList)));
+                if (vec) {
+                    uintptr_t vBytes = reinterpret_cast<uintptr_t>(vec[1]) - reinterpret_cast<uintptr_t>(vec[0]);
+                    bool updated = false;
+                    for (uint32_t i = 0; i < g_teamGrpCacheCount; ++i) {
+                        if (g_teamGrpCache[i].team == team) {
+                            g_teamGrpCache[i].group = newGrp;
+                            g_teamGrpCache[i].vecBytes = vBytes;
+                            updated = true;
+                            break;
+                        }
+                    }
+                    if (!updated) {
+                        g_teamGrpCache[g_teamGrpCacheCount++] = TeamGroupCacheEntry{team, newGrp, vBytes};
+                    }
                 }
-            }
-            if (!updated) {
-                g_teamGrpCache[g_teamGrpCacheCount++] = TeamGroupCacheEntry{team, newGrp, vBytes};
             }
         }
     }
@@ -2050,6 +2145,7 @@ using Fn777A40 = float(__thiscall*)(void*, void*);
 
 static int eval690680Fast(void* obj, int* goalXY, uint32_t layer, int rMinus, int rPlus, uint32_t ignoreId, bool* outSawBldgId) {
     if (outSawBldgId) *outSawBldgId = false;
+    if (!obj || !goalXY) return 0;
     uintptr_t pathSys = *reinterpret_cast<uintptr_t*>(ra3::PTR_ThePathfindSystem);
     uintptr_t grid = pathSys ? *reinterpret_cast<uintptr_t*>(pathSys + 0x28) : 0;
     if (!grid || *reinterpret_cast<uint8_t*>(grid + 8) == 0) return 0;
@@ -2073,6 +2169,8 @@ static int eval690680Fast(void* obj, int* goalXY, uint32_t layer, int rMinus, in
     int x1 = (std::min)(goalXY[0] + rPlus,  maxX + 1);
     int y0 = (std::max)(goalXY[1] - rMinus, minY);
     int y1 = (std::min)(goalXY[1] + rPlus,  maxY + 1);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
 
     uintptr_t seenMov[32];  uint32_t nSeenMov  = 0;
     uintptr_t seenStat[32]; uint32_t nSeenStat = 0;
@@ -2084,12 +2182,14 @@ static int eval690680Fast(void* obj, int* goalXY, uint32_t layer, int rMinus, in
     };
 
     uintptr_t cols = *reinterpret_cast<uintptr_t*>(grid + 4);
+    if (!cols) return 0;
     bool useBridge = (layer - 2u) <= 0xDu;
     uintptr_t bridgeGrid = grid + layer * 0x3Cu + 0x14D38u;
     bool trackBldg = (outSawBldgId != nullptr && ignoreId == 0);
 
     for (int bx = x0; bx < x1; ++bx) {
         uintptr_t colBase = *reinterpret_cast<uintptr_t*>(cols + bx * 4);
+        if (!colBase) continue;
         for (int by = y0; by < y1; ++by) {
             uintptr_t cell = 0;
             if (useBridge) {
@@ -2107,7 +2207,7 @@ static int eval690680Fast(void* obj, int* goalXY, uint32_t layer, int rMinus, in
             // 1) Moving units list (info + 0x0C)
             for (uintptr_t node = *reinterpret_cast<uintptr_t*>(info + 0x0C); node; node = *reinterpret_cast<uintptr_t*>(node)) {
                 uintptr_t oth = *reinterpret_cast<uintptr_t*>(node + 8);
-                if (oth == selfObj || *reinterpret_cast<uint32_t*>(oth + 0xDC) == ignoreId) continue;
+                if (!oth || oth == selfObj || *reinterpret_cast<uint32_t*>(oth + 0xDC) == ignoreId) continue;
                 if (inSeen(seenMov, nSeenMov, oth)) continue;
                 if (reinterpret_cast<FnPtrThiscall0>(ra3::FN_Obj_GetTransport)(reinterpret_cast<void*>(oth)) == obj) {
                     if (nSeenMov < 32) seenMov[nSeenMov++] = oth;
@@ -2150,7 +2250,7 @@ static int eval690680Fast(void* obj, int* goalXY, uint32_t layer, int rMinus, in
             // 2) Stationary units list (info + 0x18)
             for (uintptr_t node = *reinterpret_cast<uintptr_t*>(info + 0x18); node; node = *reinterpret_cast<uintptr_t*>(node)) {
                 uintptr_t oth = *reinterpret_cast<uintptr_t*>(node + 8);
-                if (oth == selfObj || *reinterpret_cast<uint32_t*>(oth + 0xDC) == ignoreId) continue;
+                if (!oth || oth == selfObj || *reinterpret_cast<uint32_t*>(oth + 0xDC) == ignoreId) continue;
                 if (inSeen(seenStat, nSeenStat, oth)) continue;
                 if (reinterpret_cast<FnPtrThiscall0>(ra3::FN_Obj_GetTransport)(reinterpret_cast<void*>(oth)) == obj) {
                     if (nSeenStat < 32) seenStat[nSeenStat++] = oth;
@@ -2176,7 +2276,7 @@ static int eval690680Fast(void* obj, int* goalXY, uint32_t layer, int rMinus, in
             // 3) Goal-claiming units list (info + 0x1C)
             for (uintptr_t node = *reinterpret_cast<uintptr_t*>(info + 0x1C); node; node = *reinterpret_cast<uintptr_t*>(node)) {
                 uintptr_t oth = *reinterpret_cast<uintptr_t*>(node + 8);
-                if (oth == selfObj) continue;
+                if (!oth || oth == selfObj) continue;
                 if (inSeen(seenGoal, nSeenGoal, oth)) continue;
                 uintptr_t othAI = *reinterpret_cast<uintptr_t*>(oth + 0x374);
                 if (!othAI) {
@@ -2596,6 +2696,7 @@ void flushProfilerReport(int64_t nowQpc, uint64_t nowRdtsc) {
                         m->calls, avgUs, maxUs, (mMs / windowMs) * 100.0);
             }
         }
+        fflush(g_logFile);
     }
 
     if (g_csvFile) {
@@ -2650,6 +2751,9 @@ void __fastcall Hook_GameEngineUpdate(void* self, void*) {
     if (f8Down && !f8WasDown) {
         bool next = !g_multiCoreEnabled.load();
         g_multiCoreEnabled.store(next);
+        g_teamGrpCacheCount = 0;
+        g_pass690680Ctx = nullptr;
+        std::memset(g_goalPassCache, 0, sizeof(g_goalPassCache));
         if (g_logFile) {
             fprintf(g_logFile, "[F8 MULTI-CORE] %s (%u Zen4 worker threads)\n",
                     next ? "ENABLED" : "DISABLED", g_pool.workerCount());
@@ -2657,6 +2761,37 @@ void __fastcall Hook_GameEngineUpdate(void* self, void*) {
         }
     }
     f8WasDown = f8Down;
+
+    // Automated rapid F7/F8 toggle stress test (enabled ONLY when RA3REVO_STRESS_TOGGLE=1)
+    if (g_stressToggle) {
+        static uint32_t lastToggleFrame = 0;
+        static uint32_t toggleCount = 0;
+        uint32_t sf = readSimFrame();
+        if (sf > 0 && sf != lastToggleFrame) {
+            lastToggleFrame = sf;
+            if ((sf % 3u) == 0) {
+                bool next = !g_multiCoreEnabled.load();
+                g_multiCoreEnabled.store(next);
+                g_teamGrpCacheCount = 0;
+                g_pass690680Ctx = nullptr;
+                std::memset(g_goalPassCache, 0, sizeof(g_goalPassCache));
+                toggleCount++;
+            }
+            if ((sf % 5u) == 0) {
+                bool next = !g_pathUnlockEnabled.load();
+                g_pathUnlockEnabled.store(next);
+                applyPathfindUnlock(next, false);
+                toggleCount++;
+            }
+            if (g_logFile && (toggleCount % 25u) == 0 && toggleCount > 0) {
+                fprintf(g_logFile, "[STRESS-TOGGLE] Frame=%u TotalToggles=%u (F7=%s F8=%s)\n",
+                        sf, toggleCount,
+                        g_pathUnlockEnabled.load() ? "ON" : "OFF",
+                        g_multiCoreEnabled.load() ? "ON" : "OFF");
+                fflush(g_logFile);
+            }
+        }
+    }
 
     static bool f9WasDown = false;
     bool f9Down = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
@@ -2700,6 +2835,7 @@ void __fastcall Hook_PartitionUpdate(void* self, void*) {
 
 static uint64_t computeCollPosHashSafe(uintptr_t inner) {
     uint64_t h = 14695981039346656037ull;
+    g_inSafeProbe++;
     __try {
         uintptr_t node = *reinterpret_cast<uintptr_t*>(inner);
         uint32_t guard = 0;
@@ -2720,6 +2856,7 @@ static uint64_t computeCollPosHashSafe(uintptr_t inner) {
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
+    g_inSafeProbe--;
     return h;
 }
 
@@ -2733,6 +2870,7 @@ static bool collectCollJobsSafe(uintptr_t inner, uint32_t* outTotal, uint32_t* o
         g_objMetaGen = 1;
     }
     bool overflow = false;
+    g_inSafeProbe++;
     __try {
         auto* buckets = reinterpret_cast<uintptr_t*>(inner + ra3::OFF_CollInner_Buckets);
         for (size_t b = 0; b < ra3::NUM_CollInner_Buckets; ++b) {
@@ -2783,6 +2921,7 @@ static bool collectCollJobsSafe(uintptr_t inner, uint32_t* outTotal, uint32_t* o
         g_collJobCount = 0;
         overflow = true;
     }
+    g_inSafeProbe--;
     *outTotal = tot;
     *outNeedNarrow = need;
     *outState1 = s1;
@@ -2982,7 +3121,8 @@ static void dispatchDirV3(uintptr_t selfColl, uintptr_t otherObj, void* pt, void
         }
     }
 
-    // Live main-thread inline fast-path for blockType == 4 (both otherBraking & speed-match!)
+    // Live main-thread idempotent fast-path for blockType == 4 when otherBraking (119k calls -> 1ns skip!)
+    // Non-braking speed-match (~150 calls/tick) runs cleanly via direct 0x00786210 on Main Thread (zero worker 0x75C8C0 calls!).
     if (mode == 2 && dr.blockType == 4u && (dr.dirFlags & 0x08u) == 0 && selfAI &&
         *reinterpret_cast<uint32_t*>(selfAI + 0x190) <= waitLim &&
         !isObjMutated(selfObj) && !isObjMutated(otherObj)) {
@@ -2990,8 +3130,6 @@ static void dispatchDirV3(uintptr_t selfColl, uintptr_t otherObj, void* pt, void
         bool otherBraking = ((*reinterpret_cast<uint32_t*>(otherObj + 0x84) & ((1u << 21) | (1u << 19))) != 0) ||
                             (otherAI && *reinterpret_cast<int32_t*>(otherAI + 0x190) > 0);
         if (otherBraking) {
-            // 0x00786554..0x007865E4: calls 0x0073B040(selfAI, b4BrakeWaitFrames)!
-            // 100% idempotent no-op after first call on this unit!
             if ((*reinterpret_cast<uint32_t*>(selfObj + 0x84) & 0x200000u) != 0 &&
                 *reinterpret_cast<uint32_t*>(selfAI + 0x190) != 0 &&
                 *reinterpret_cast<uint8_t*>(selfAI + 0x43A) != 0 &&
@@ -3001,56 +3139,9 @@ static void dispatchDirV3(uintptr_t selfColl, uintptr_t otherObj, void* pt, void
                 skipReason = "Case4BrakeIdemp";
                 if (!g_verifyEnabled && otherBits == 0) return;
             }
-        } else if ((dr.dirFlags & 0x10u) != 0 && otherAI) {
-            uintptr_t selfLoco = *reinterpret_cast<uintptr_t*>(selfAI + 0x21C);
-            uintptr_t othLoco  = *reinterpret_cast<uintptr_t*>(otherAI + 0x21C);
-            if (selfLoco && othLoco) {
-                float neg1 = *reinterpret_cast<const float*>(0x00BE6778u);
-                float minS = *reinterpret_cast<const float*>(0x00BE6670u);
-                // Exact live 0x00777A40(otherLoco, otherObj): min(otherMaxSpd75C, live otherLoco->0x24)
-                float othMax = mOther.maxSpd75C;
-                float othCap = *reinterpret_cast<const float*>(othLoco + 0x24);
-                if (othCap != neg1 && othCap <= othMax) othMax = othCap;
-                float cap = (mSelf.maxSpd75C > othMax)
-                    ? mOther.curSpd6DD
-                    : (mOther.curSpd6DD * *reinterpret_cast<const float*>(0x00BE6B84u));
-                float finalCap = (cap == neg1) ? neg1 : ((cap > minS) ? cap : minS);
-
-                if (g_verifyEnabled) {
-                    float prevCap = *reinterpret_cast<float*>(selfLoco + 0x24);
-                    uint8_t prev1A8 = *reinterpret_cast<uint8_t*>(selfAI + 0x1A8);
-                    reinterpret_cast<FnHandleCollWithUnit>(ra3::FN_AI_HandleCollWithUnit)(
-                        reinterpret_cast<void*>(selfAI), reinterpret_cast<void*>(selfObj),
-                        reinterpret_cast<void*>(otherObj), 4u, (dr.dirFlags & 1u), dr.selfPrio, dr.otherPrio);
-                    float vanCap = *reinterpret_cast<float*>(selfLoco + 0x24);
-                    uint8_t van1A8 = *reinterpret_cast<uint8_t*>(selfAI + 0x1A8);
-                    g_verifyChecks++;
-                    g_verifyB4FastChk++;
-                    uint32_t bOpt, bVan;
-                    std::memcpy(&bOpt, &finalCap, 4);
-                    std::memcpy(&bVan, &vanCap, 4);
-                    if (bOpt != bVan || van1A8 != 2u) {
-                        g_verifyMismatches++;
-                        if (g_logFile && g_verifyMismatchLogs < 32) {
-                            g_verifyMismatchLogs++;
-                            fprintf(g_logFile, "[VERIFY-MISMATCH] B4Inline cap=0x%08X/0x%08X 1A8=%u self=0x%08X\n",
-                                    bOpt, bVan, static_cast<unsigned>(van1A8), static_cast<unsigned>(selfObj));
-                            fflush(g_logFile);
-                        }
-                    }
-                    (void)prevCap; (void)prev1A8;
-                } else {
-                    *reinterpret_cast<float*>(selfLoco + 0x24) = finalCap;
-                    *reinterpret_cast<uint8_t*>(selfAI + 0x1A8) = 2u;
-                }
-                g_s3B4InlineRan++;
-                cnt.directRan++;
-                mode = 0;
-                skipReason = nullptr; // already executed!
-                if (otherBits == 0) return;
-            }
         }
     }
+    (void)mOther;
 
     // Live main-thread checks for case 5 & case 6 (when !vehVsInf):
     if (mode == 2 && (dr.blockType == 5u || dr.blockType == 6u) && (dr.dirFlags & 0x08u) == 0 && selfAI) {
@@ -3123,16 +3214,19 @@ static void dispatchDirV3(uintptr_t selfColl, uintptr_t otherObj, void* pt, void
 
     uint32_t otherFlags = *reinterpret_cast<uint32_t*>(otherObj + 0x80);
     if (((otherFlags >> 4) & 1u) != 0) return;
-    uintptr_t beg = *reinterpret_cast<uintptr_t*>(selfColl + 0x2A0);
-    uintptr_t end = *reinterpret_cast<uintptr_t*>(selfColl + 0x2A4);
-    if (end <= beg) return;
-    size_t count = (end - beg) >> 2;
-    for (size_t m = 0; m < count; ++m) {
+    for (size_t m = 0;; ++m) {
+        uintptr_t beg = *reinterpret_cast<uintptr_t*>(selfColl + 0x2A0);
+        uintptr_t end = *reinterpret_cast<uintptr_t*>(selfColl + 0x2A4);
+        if (end <= beg) break;
+        size_t count = (end - beg) >> 2;
+        if (m >= count) break;
         uint32_t selfFlags = *reinterpret_cast<uint32_t*>(selfColl + 0x0C);
         if (((selfFlags >> 4) & 1u) != 0) break;
-        auto* mods = *reinterpret_cast<uintptr_t**>(selfColl + 0x2A0);
+        auto* mods = reinterpret_cast<uintptr_t*>(beg);
         uintptr_t mod = mods[m];
+        if (!mod) continue;
         uintptr_t vt  = *reinterpret_cast<uintptr_t*>(mod);
+        if (!vt) continue;
         uintptr_t fn  = *reinterpret_cast<uintptr_t*>(vt);
         if (fn == ra3::FN_AIUpdate_OnCollide) {
             if (mode == 0) {
@@ -3569,6 +3663,11 @@ DWORD WINAPI InitThread(LPVOID) {
     if (GetEnvironmentVariableW(L"RA3REVO_XRAY", envBuf, 16) > 0 && envBuf[0] == L'1') {
         g_xrayEnabled = true;
     }
+    if (GetEnvironmentVariableW(L"RA3REVO_STRESS_TOGGLE", envBuf, 16) > 0 && envBuf[0] == L'1') {
+        g_stressToggle = true;
+    }
+
+    g_vehHandle = AddVectoredExceptionHandler(1, &CrashVehHandler);
 
     g_pool.start(4);
     if (g_logFile) {
@@ -3725,6 +3824,7 @@ BOOL WINAPI DllMain(HMODULE hModule, DWORD reason, LPVOID) {
         if (h) CloseHandle(h);
     } else if (reason == DLL_PROCESS_DETACH) {
         g_unloading.store(true);
+        if (g_vehHandle) { RemoveVectoredExceptionHandler(g_vehHandle); g_vehHandle = nullptr; }
         g_pool.shutdown();
         restoreAllPatches();
         timeEndPeriod(1);
