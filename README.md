@@ -13,9 +13,9 @@
 Late-game Red Alert 3 (especially heavy PVE custom maps, 8-player matches, and Corona Mod) collapses to single-digit FPS on modern CPUs because the 2008 single-threaded engine spends >75% of every simulation tick inside redundant collision callbacks, O(N²) `AIGroup` rebuilds, and cell-passability scans. **RA3Revo** eliminates that waste and offloads collision work across **5 CPU cores** while preserving **100% bit-exact simulation determinism**.
 
 - **Up to `3.63×` higher FPS** (`6.5 → 23.7 FPS`) and **`5–10×` faster** collision & unit-update hotspots
-- **100% bit-exact deterministic (`F8`)** — verified across **10,468,461** live shadow checks with **0 mismatches**
-- **Compatible with Vanilla 1.12, Corona Mod, and RA3BattleNet** — zero hook conflicts across all 41 hooks (verified alongside Corona & RA3BattleNet 8-player / Faction Expansion builds)
-- **Non-invasive** — runtime DLL injection with clean unload and built-in crash diagnostics
+- **100% bit-exact deterministic engine acceleration** — verified across **10,468,461** live shadow checks with **0 mismatches**
+- **Compatible with Vanilla 1.12, Corona Mod, and RA3BattleNet** — verified zero-conflict alongside Corona Mod and RA3BattleNet (including 8-player maps & Faction Expansion)
+- **Non-invasive** — runtime loader with clean unload and built-in crash diagnostics
 
 > [!WARNING]
 > **Multiplayer Lockstep Notice:** Red Alert 3 uses peer-to-peer **deterministic lockstep** (no authoritative host). In multiplayer matches, all players must load RA3Revo together — see [Live Hotkeys & Multiplayer Lockstep](#live-hotkeys--multiplayer-lockstep).
@@ -24,13 +24,13 @@ Late-game Red Alert 3 (especially heavy PVE custom maps, 8-player matches, and C
 
 ## Performance at a Glance
 
-> **`6.5 → 23.7 FPS` (`3.63×`)** · **`Coll.S3`: `10.0×` faster** · **`AIUpdate`: `6.2×` faster** · **`10.46M` live checks, `0` mismatches**
+> **`6.5 → 23.7 FPS` (`3.63×`)** · **Collision Stage 3: `10.0×` faster** · **Unit AI Update: `6.2×` faster** · **`10.46M` live checks, `0` mismatches**
 
-| Scenario | Battlefield Load | Baseline | RA3Revo Phase 4 | Speedup |
+| Scenario | Battlefield Load | Baseline | With RA3Revo | Speedup |
 |---|---|---:|---:|---:|
 | `stress_seed_origin` (Vanilla 1.12) | ~7.5k modules · ~42k pairs | `6.52 FPS` | **`23.67 FPS`** | **`3.63×`** |
 | `seed_origin_phase3` (Vanilla 1.12) | ~7.0k modules · ~57k pairs | `9.87 FPS` | **`22.29 FPS`** | **`2.26×`** |
-| Live RA3BattleNet Match (Extreme Late-Game) | ~13.7k modules · ~39k pairs | `3.60 FPS` (`F8=OFF`) | **`7.70 FPS`** (`F8=ON`) | **`2.14×`** |
+| Live RA3BattleNet Match (Extreme Late-Game) | ~13.7k modules · ~39k pairs | `3.60 FPS` (Off) | **`7.70 FPS`** (On) | **`2.14×`** |
 
 ### Per-Function Optimization Speedup
 
@@ -43,17 +43,17 @@ Late-game Red Alert 3 (especially heavy PVE custom maps, 8-player matches, and C
 | ↳ `isGoalCellPassable` (`0x0069D240`) | Early-exit + per-unit dedup (`0x690680`) + `0x69C160` short-circuit | Skips ~85% of redundant grid & building scans | **`4× – 13×`** |
 | `Team::update` (`0x00842D90`) | 2×128-bit SSE2 zero-condition fast-skip | Fast-skips `99%+` of inactive team checks | **Near-zero cost** |
 
-> Full 4-way tables (`Vanilla` vs `F7-only` vs `Phase 3` vs `Phase 4`), live shadow determinism logs, and reproduction scripts are in **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**.
+> Full 4-way benchmark tables, live shadow determinism logs, and reproduction scripts are in **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**.
 
 ---
 
 ## Quick Start
 
 ### Option A: Download Prebuilt Release (Recommended)
-1. Download the latest `RA3Revo-*-win-x86.zip` from **[GitHub Releases](https://github.com/witheredAd/RA3Revo/releases)** (built automatically from public source by GitHub Actions, with `SHA256SUMS.txt`; zero VC++ runtime required).
+1. Download the latest `RA3Revo-*-win-x86.zip` from **[GitHub Releases](https://github.com/witheredAd/RA3Revo/releases)** (built automatically from public source by GitHub Actions, with `SHA256SUMS.txt`; ready to run with no extra runtime required).
 2. Extract and double-click **`run_profiler.bat`** — you can start it **either before or after** launching Red Alert 3 1.12 (Vanilla, Corona Launcher, or **RA3BattleNet**); it automatically waits for and attaches to the game process, streaming live metrics to `ra3revo_profile.log`.
 
-> Note: Because `ra3revo_inject.exe` is an unsigned DLL injector, Windows Defender / AV may flag it as a false positive. Verify via `SHA256SUMS.txt` or build from source below.
+> Note: Because the runtime loader is unsigned, Windows Defender or antivirus software may flag it as a false positive. Verify integrity via `SHA256SUMS.txt` or build from source below.
 
 ### Option B: Build from Source (Windows, MSVC 2022/2019 x86)
 ```powershell
@@ -65,9 +65,9 @@ Outputs `engine\RA3RevoEngine.dll` and `engine\ra3revo_inject.exe`, then double-
 
 | Hotkey | Default | What It Does | Behavior-Equivalent? |
 |---|:-:|---|:-:|
-| **`F8`** | **ON** | **Deterministic 5-Core Collision + Zero-Waste Engine** | **Yes (100% bit-exact)** |
-| **`F7`** | **ON** | **Pathfind Budget Unlock** (`maxCellsPerFrame: 2000 → 16000`, `Q2_RepathCap: 2 → 32`) to stop large armies from stalling | **No (changes repath budget)** |
-| **`F9`** | **OFF** | Pin main thread to Core 0 (leave OFF on laptops to avoid thermal/STAPM throttling) | **Yes** |
+| **`F8`** | **ON** | **Deterministic Multi-Core Engine** (5-core collision + zero-waste engine optimizations) | **Yes (100% bit-exact)** |
+| **`F7`** | **ON** | **Pathfind Budget Unlock** (raises per-tick pathfinding & repath capacity so large armies stop stalling) | **No (changes repath budget)** |
+| **`F9`** | **OFF** | **Core-0 Exclusive Affinity** for the main thread (optional) | **Yes** |
 
 **Multiplayer Lockstep Notes** (Red Alert 3 uses peer-to-peer **deterministic lockstep** with no authoritative host):
 - **`F7` (`Pathfind Budget Unlock`) changes game behavior**: all players in the match **must use the exact same `F7` state** (all ON or all OFF, and do not toggle `F7` mid-match), otherwise the match will **desync (Out of Sync)**.
@@ -88,8 +88,8 @@ Outputs `engine\RA3RevoEngine.dll` and `engine\ra3revo_inject.exe`, then double-
 
 ```text
 RA3Revo/
-├── engine/              # Native x86 C++ DLL, injector, build & test scripts
-│   ├── RA3RevoEngine.cpp    # Core hooks, 5-core collision, shadow verifier, VEH logger
+├── engine/              # Native x86 C++ DLL, loader, build & test scripts
+│   ├── RA3RevoEngine.cpp    # Core hooks, 5-core collision, shadow verifier, crash logger
 │   ├── ra3_offsets.h        # Verified Red Alert 3 1.12 vtable/call-site offsets
 │   ├── thread_pool.h        # C6-friendly WaitOnAddress worker pool
 │   ├── test_determinism.ps1 # Automated live byte-exact shadow determinism self-test

@@ -40,38 +40,70 @@ jobs:
           Copy-Item "engine\ra3revo_inject.exe" $stage
           Copy-Item "engine\run_profiler.bat"   $stage
 
-          $readmeTxt = @"
-          RA3Revo $tag — Red Alert 3 (1.12) Deterministic Multi-Core Engine Accelerator
-          =============================================================================
+          $readmeZh = @'
+          RA3Revo __TAG__ — 红色警戒 3（1.12）确定性多核引擎加速器
+          ========================================================
 
-          [Quick Start / 快速上手]
-          1. Double-click `run_profiler.bat` (can be started EITHER before OR after
-             launching Red Alert 3 / Corona Launcher / RA3BattleNet — it auto-attaches).
-             双击运行 `run_profiler.bat`（先开游戏或先开本脚本均可，会自动等待并注入）。
-          2. Live performance metrics and crash diagnostics are written to `ra3revo_profile.log`.
+          【快速上手】
+          1. 解压全部文件到任意目录（无需安装额外运行库）。
+          2. 双击 run_profiler.bat —— 先开游戏或先开本脚本都可以，
+             支持原版 1.12、日冕启动器、RA3 战网，程序会自动等待并加载。
+          3. 运行状态、实时帧率与崩溃诊断日志会写入同目录的 ra3revo_profile.log。
 
-          [Hotkeys / 快捷键]
-          - F8 (Default ON)  : Deterministic 5-Core Collision + Zero-Waste Engine (100% bit-exact)
-                               确定性 5 核碰撞 + 零浪费引擎（100% 位级等价）
-          - F7 (Default ON)  : Pathfind Budget Unlock (maxCells 2000->16000, Q2Cap 2->32)
-                               寻路预算解锁（会改变每帧寻路上限，联机需双方保持一致！）
-          - F9 (Default OFF) : Pin main thread to Core 0 (optional)
-                               主线程独占 Core 0（可选）
+          【局内快捷键】
+          - F8（默认开启）：确定性多核碰撞与引擎加速（100% 保持原版逻辑等价）
+          - F7（默认开启）：寻路预算解锁（提高每帧寻路与重寻路容量，缓解大部队堵车发呆）
+          - F9（默认关闭）：主线程独占核心 0（可选，默认关闭即可）
 
-          [Multiplayer Lockstep / 联机帧同步说明]
+          【联机帧同步说明（重要）】
+          红警 3 采用无主机 P2P 确定性帧同步机制，联机时需所有玩家共同加载：
+          1. F7（寻路预算解锁）会改变每帧寻路容量，联机时所有玩家必须保持相同的
+             F7 开关状态（全部开启或全部关闭，且局内切勿中途切换），否则会导致数据不同步。
+          2. F8（确定性多核加速）虽不改变游戏逻辑、不会导致不同步，但帧同步每帧都会等待
+             最慢的一方计算完毕，因此强烈建议所有玩家都开启。
+
+          【安全与杀软误报说明】
+          本工具通过运行期加载 DLL 方式工作且未购买商业代码签名，Windows Defender 或
+          第三方杀毒软件可能会误报。发布包由 GitHub Actions 直接从公开源码编译，
+          可通过 SHA256SUMS.txt 校验文件完整性，也可自行源码编译。
+          '@.Replace('__TAG__', $tag)
+
+          $readmeEn = @'
+          RA3Revo __TAG__ — Red Alert 3 (1.12) Deterministic Multi-Core Engine Accelerator
+          ================================================================================
+
+          [Quick Start]
+          1. Extract all files to any folder (no extra runtime redistributable required).
+          2. Double-click run_profiler.bat — works whether started BEFORE or AFTER
+             launching Red Alert 3 (Vanilla 1.12, Corona Launcher, or RA3BattleNet).
+          3. Live performance telemetry and crash diagnostics are written to
+             ra3revo_profile.log in the same folder.
+
+          [In-Game Hotkeys]
+          - F8 (Default ON)  : Deterministic multi-core collision & engine accelerator
+                               (100% bit-exact equivalent to vanilla simulation)
+          - F7 (Default ON)  : Pathfind budget unlock (raises per-tick pathfinding &
+                               repath capacity so large armies stop stalling)
+          - F9 (Default OFF) : Optional Core-0 exclusive affinity for the main thread
+
+          [Multiplayer Lockstep Notes (Important)]
           Red Alert 3 uses peer-to-peer deterministic lockstep (no authoritative host):
-          - All players in a match MUST keep the same F7 state (and not toggle F7 mid-match)
-            to avoid Out of Sync.
-          - All players are strongly recommended to enable F8 together, otherwise lockstep
-            waits on the slower peer every frame.
+          1. F7 (Pathfind Budget Unlock) changes per-tick pathfinding behavior. All
+             players in a match MUST keep the same F7 state (all ON or all OFF, and do
+             not toggle F7 mid-match), otherwise the match will go Out of Sync.
+          2. F8 (Deterministic Multi-Core Engine) is strictly equivalent and will not
+             cause desyncs, but lockstep waits on the slowest peer every frame — all
+             players are strongly recommended to keep F8 enabled together.
 
-          [Antivirus Note / 杀毒误报说明]
-          Because `ra3revo_inject.exe` is an unsigned DLL injector, Windows Defender or
-          third-party AV may flag it. This archive is compiled directly from public source
-          by GitHub Actions (verify via SHA256SUMS.txt), or you can build locally with
-          `engine\build.ps1`.
-          "@
-          Set-Content -Path (Join-Path $stage "README.txt") -Value $readmeTxt -Encoding UTF8
+          [Antivirus Note]
+          Because this tool uses an unsigned runtime loader, Windows Defender or
+          third-party antivirus software may flag it as a false positive. This archive
+          is built directly from public source by GitHub Actions — verify integrity
+          with SHA256SUMS.txt or build locally from source.
+          '@.Replace('__TAG__', $tag)
+
+          Set-Content -Path (Join-Path $stage "使用说明.txt") -Value $readmeZh -Encoding utf8BOM
+          Set-Content -Path (Join-Path $stage "README_EN.txt") -Value $readmeEn -Encoding UTF8
 
           $zipPath = Join-Path "dist" "$pkgName.zip"
           Compress-Archive -Path $stage -DestinationPath $zipPath -Force
@@ -107,19 +139,36 @@ jobs:
             ${{ steps.pkg.outputs.zip }}
             ${{ steps.pkg.outputs.sums }}
           body: |
-            ## RA3Revo ${{ steps.pkg.outputs.tag }}
+            ## RA3Revo ${{ steps.pkg.outputs.tag }}（简体中文）
 
-            Deterministic multi-core engine accelerator and real-time profiler for **Command & Conquer: Red Alert 3 (1.12)** — compatible with **Vanilla 1.12**, **Corona Mod**, and **RA3BattleNet** (41/41 hooks verified zero-conflict).
+            《命令与征服：红色警戒 3》（1.12）确定性多核引擎加速器与实时性能分析器，全面兼容 **原版 1.12**、**日冕 Mod** 与 **RA3 战网**（已实测兼容战网 8 人图与阵营拓展）。
+
+            ### 核心特性
+            - **大幅提升后期帧率**：大规模会战实测最高提速 **`3.63×`**（`6.5 → 23.7 FPS`），碰撞与单位更新热点提速 **`5–10×`**
+            - **100% 确定性等价加速**：核心多核引擎优化不改变游戏逻辑，已通过 **1,046 万次** 实机逐字节影子校验（`0` 分歧）
+            - **开箱即用**：解压即可运行，无需额外安装运行库；内置崩溃诊断日志与高频快捷键切换保护
+
+            ### 使用方法
+            1. 下载并解压 **`RA3Revo-${{ steps.pkg.outputs.tag }}-win-x86.zip`**。
+            2. 双击 **`run_profiler.bat`**（**先开游戏或后开游戏都可以**，会自动等待并加载至原版 / 日冕 / RA3 战网）。
+            3. **联机帧同步注意**：红警 3 为无主机 P2P 帧同步机制，联机时所有玩家需保持 **`F7`**（寻路预算解锁）开关一致且局内不要切换，并建议所有玩家同时开启 **`F8`**（确定性多核加速）。
+
+            > **杀软误报说明**：由于加载器未购买商业签名，Windows Defender 或第三方杀软可能会误报。本发布包由 GitHub Actions 直接从公开源码编译，可通过 `SHA256SUMS.txt` 校验完整性，或自行源码编译。
+
+            ---
+
+            ## RA3Revo ${{ steps.pkg.outputs.tag }} (English)
+
+            Deterministic multi-core engine accelerator and real-time profiler for **Command & Conquer: Red Alert 3 (1.12)** — compatible with **Vanilla 1.12**, **Corona Mod**, and **RA3BattleNet** (including 8-player maps and Faction Expansion).
 
             ### Highlights
-            - **Up to `3.63×` FPS** in heavy late-game battles (`6.5 → 23.7 FPS`), **`5–10×` faster** collision & unit-update hotspots
-            - **100% bit-exact deterministic (`F8`)** — verified across `10,468,461` live shadow checks with `0` mismatches
-            - **Built-in VEH crash logger** & rapid hotkey toggle hardening
-            - **Zero runtime dependencies** (`/MT` statically linked)
+            - **Up to `3.63×` higher FPS** in heavy late-game battles (`6.5 → 23.7 FPS`), with **`5–10×` faster** collision & unit-update hotspots
+            - **100% bit-exact deterministic engine acceleration** — verified across **10,468,461** live shadow checks with **0 mismatches**
+            - **Ready to run out of the box** — no extra runtime dependencies required, with built-in crash diagnostics
 
             ### Usage
             1. Download and extract **`RA3Revo-${{ steps.pkg.outputs.tag }}-win-x86.zip`**.
             2. Double-click **`run_profiler.bat`** (works whether started **before or after** launching Red Alert 3 / Corona / RA3BattleNet).
-            3. **Multiplayer Lockstep**: All players in a match must match **`F7`** state (all ON or all OFF) and should all enable **`F8`**.
+            3. **Multiplayer Lockstep**: All players in a match must match **`F7`** (Pathfind Budget Unlock) state and avoid toggling it mid-match; all players are strongly recommended to keep **`F8`** (Deterministic Multi-Core Engine) enabled together.
 
-            > **Antivirus Note:** Unsigned DLL injectors may trigger false positives in Windows Defender or third-party AV. This binary is compiled directly from public source by GitHub Actions — verify integrity via `SHA256SUMS.txt` or build locally with `engine\build.ps1`.
+            > **Antivirus Note:** Unsigned runtime loaders may trigger false positives in Windows Defender or third-party antivirus software. This archive is compiled directly from public source by GitHub Actions — verify integrity via `SHA256SUMS.txt` or build locally from source.
