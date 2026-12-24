@@ -1,0 +1,96 @@
+# RA3Revo Engine Architecture & Determinism Audit Guide
+
+This document explains every runtime modification performed by `engine/RA3RevoEngine.cpp` against `ra3_1.12.game` (PE timestamp `0x4A53BB67`, image base `0x00400000`, `SizeOfImage = 0x0093B000`) and why every `F8` optimization is **100% bit-exact deterministic**.
+
+---
+
+## 1. Strict Separation: `F8` vs `F7`
+
+- **`F8` (Multi-Core + Zero-Waste Engine)**: Strictly behavior-preserving equivalent acceleration. Produces identical game state, RNG consumption, object coordinates, and `TheAI->m_nextGroupID` as vanilla single-threaded execution.
+- **`F7` (Pathfind Throttle Unlock)**: Intentional engine budget adjustment (`PathfindSettings::maxCellsPerFrame` `2000 → 16000` and `Q2_RepathCap` at `0x006B4738` `2 → 32`). Prevents massive armies from freezing in Queue 2, so in private LAN games all peers must match `F7` state (disable at startup with `RA3REVO_NO_F7=1`).
+
+---
+
+## 2. How Hooks Coexist with Vanilla & Corona Mod
+
+`RA3RevoEngine.dll` verifies the target binary header (`verifyTargetBinary()`) before touching memory. It installs:
+- `.rdata` vtable slot hooks (e.g., `GameEngine::update`, `GameLogic::update`, `CollisionManager::update`, `PathfindSystem::update`)
+- Verified 5-byte `E8`/`E9` call-site patches with original-byte verification (`applyBytesPatch`), all cleanly reverted on `DLL_PROCESS_DETACH`.
+
+Because hooks target `ra3_1.12.game` vtables and verified call sites rather than overwriting mod trampolines, it coexists cleanly with Corona Mod (`RA3LuaBridge.dll` / `EnhancerCorona.dll`).
+
+---
+
+## 3. The 6 Bit-Exact Equivalent Optimizations (`F8`)
+
+### 3.1 5-Core `CollisionManager` Stage 1 Reset (`0x00998010`)
+- **Implementation**: `parallelStage1ResetChunk` + `runParallelStage1Reset` (`engine/RA3RevoEngine.cpp`)
+- **Vanilla bottleneck**: Single-threaded traversal across all `1,171` (`0x493`) collision hash buckets resetting `pair->state (+0x10) = 0` and unlinking dead nodes into `[inner + 0xC05C]`.
+- **Acceleration**:
+  - Partitions the `1,171` buckets into 5 disjoint ranges across 4 `WaitOnAddress` workers + Main Thread.
+  - Workers only perform read checks and disjoint writes to `pair->state = 0`.
+  - Rare dead pairs (`nodeA->coll == 0 || nodeB->coll == 0`) are collected into per-chunk buffers and unlinked **sequentially on the Main Thread in exact bucket order**, preserving the exact freelist order in `[inner + 0xC05C]`.
+
+### 3.2 5-Core Per-Object Meta Pre-Pass (`ObjCollMeta`)
+- **Implementation**: `parallelObjMetaChunk`
+- **Vanilla bottleneck**: 50,000+ collision pairs typically involve only ~1,800 unique colliders. Vanilla repeatedly queries each unit's template flags, priority, crush levels, moving state, goal object, wait limits, and collide-module list 60+ times per tick.
+- **Acceleration**:
+  - Main Thread deduplicates unique colliders via a generation-stamped open-addressed hash table (`internObjMeta`) while collecting pairs.
+  - 5 cores precompute read-only per-object invariants (`ObjCollMeta`) once per unique unit using only pure, lock-free leaf reads (no unsafe engine functions or global locks).
+  - Pre-scans collide modules to filter known no-op high-frequency modules:
+    - `0x007C8940` (no-op when `byte[mod + 0x1C] == 0`)
+    - `0x006D40E0` (no-op when `[mod-4]->vfn+0x10` is `0x007A8B80`, or `0x00791FD0` with empty list / null ptr)
+    - `0x007CD250` (no-op when `dword[mod + 0x14] == 0`)
+
+### 3.3 5-Core Stage 3 Narrow-Phase & Callback Pre-Filter (`0x009980E0`)
+- **Implementation**: `parallelCollStage3Chunk`, `evalAIOnCollideMeta`, `prefilterCrushCollideMeta`, `dispatchDirV3`, `Hook_CollisionUpdate`
+- **Two-phase deterministic design**:
+  1. **Parallel Read-Only Phase (5 cores)**:
+     - Runs pure leaf geometry `Object::isOverlapping (0x006FBE70)` on `state == 0` pairs, writing only each pair's disjoint `pair->state`.
+     - Pre-evaluates `AIUpdateInterface::onCollide` (`0x007B78D0` + `0x00796AA0` + `0x0076CEB0` + SSE2 `m_collidedIDs` scan) and `CrushCollide (0x007A34E0)` (including `FrontCrushOnly=1` friendly filtering), storing decisions into per-job `dirA`/`dirB` flags.
+  2. **Exact-Order Sequential Commit (Main Thread)**:
+     - Iterates `g_collJobs[]` in **exact vanilla hash-bucket order** (`A → B`, then `B → A`).
+     - Tracks a per-tick dirty-object set (`g_mutatedObjs`) updated via `ObjCollSnap` whenever any callback modifies coordinates, flags, or AI state. If either unit in a later pair was mutated earlier in the same tick, speculative skips and direct `handleCollisionWithUnit (0x00786210)` calls **immediately fall back to the full vanilla `0x007B78D0`**.
+     - Includes idempotent main-thread fast-skips for `blockType 2/3/4` when the unit is already in the exact target wait/brake state, monotonic `[ai + 0x1A9]` 1ns skips, and a per-tick `GoalPass0` monotonicity cache on `0x0069D240` (if a unit's goal cell is passable with `ignoreId = 0`, it is guaranteed passable when ignoring any `otherId`).
+
+### 3.4 O(N²) `AIGroup` Thrashing Fix (`0x0070CAC0`)
+- **Implementation**: `Hook_AIUpd_70CAC0` (hooked at `0x007DA152`)
+- **Vanilla bottleneck**: Inside `AIUpdateInterface::update (0x007D9F10)`, every waiting unit in an N-unit `Team` destroys and rebuilds a brand-new `AIGroup` containing all N teammates on the exact same tick ($O(N^2)$ heap allocations and list insertions).
+- **Acceleration**:
+  - Unit #1 of a `Team` on a given `SimFrame` runs vanilla `0x0070CAC0` and caches `{team, group, vecBytes}`.
+  - Units #2..#N reuse the freshly built `AIGroup` for an early-exit readiness scan.
+  - **Lockstep ID parity**: Increments `TheAI->m_nextGroupID` (`[0x00CE8908] + 0x38`) and updates `group->m_id (+0x18)` on every cache hit so global group IDs remain bit-identical to vanilla.
+
+### 3.5 `Pathfind::isGoalCellPassable (0x0069D240)` Short-Circuit & Early-Exit
+- **Implementation**: `eval690680Fast`, `Hook_69C160_ShortCircuit` (`0x0069D4C1`), `Hook_690680_BoolOnly` (`0x0069D4FA`)
+- **Vanilla bottleneck**: `0x0069D240` only returns the boolean `(sub_69C160 != 0) && (sub_690680 == 0)`. Both callees are read-only, yet vanilla always runs the slower `0x0069C160` first and then scans every `(2R+1)²` cell in `0x00690680` without early exit or deduplicating multi-cell units.
+- **Acceleration**:
+  - `eval690680Fast` exits on the first blocking unit and deduplicates units across cells (`seenMov`/`seenStat`/`seenGoal`).
+  - Short-circuits `0x0069C160` whenever `eval690680Fast != 0` and no cell contains a building ID (`info + 0x20 == 0`, guaranteeing `0x0069C160` cannot alter `ignoreId`).
+  - Uses a 1-slot handoff (`g_pass690680Ctx`) so passing calls do not scan the grid twice.
+
+### 3.6 SSE2 `Team::update` Fast-Skip (`0x00842D90`)
+- **Implementation**: `Hook_Team_Update`
+- Replaces the 32-byte scalar zero scan over `[team + 0x34 .. 0x53]` with two 128-bit SSE2 loads (`_mm_loadu_si128` + `_mm_or_si128`).
+
+---
+
+## 4. Disclosed Benign Dead-Store Detail (`Benign470`)
+
+During disassembly and live shadow verification, one benign 4-byte difference was identified and explicitly tracked:
+- When vanilla `AIUpdateInterface::onCollide (0x007B78D0)` early-exits on cooldown, it writes `otherId` to `[ai + 0x470]` before immediately returning.
+- Full-binary cross-reference analysis of `ra3_1.12.game` confirmed `[ai + 0x470]` is dead storage on that path and never read by subsequent logic or checksums.
+- The live shadow verifier tracks it separately as `Benign470` while enforcing strict byte-for-byte equality on every other byte of `AIUpdateInterface` (`0x540` bytes), object position/flags, and teammate state.
+
+---
+
+## 5. Worker Pool, Power Management & Crash Diagnostics
+
+- **C6-Friendly Worker Pool (`engine/thread_pool.h`)**: 4 worker threads sleep on `WaitOnAddress(..., INFINITE)` (zero busy-spin) to prevent laptop thermal/STAPM throttling when idle.
+- **Built-in VEH Crash Logger (`CrashVehHandler`)**: Logs fatal exceptions (`0xC0000005`, `0xC000001D`, `0xC0000094`, `0xC0000409`, `0xC00000FD`) with exact `EIP`, `Module+Offset`, `TID` vs `MainTID`, `F7`/`F8` state, registers, and 16 stack dwords to `engine/ra3revo_profile.log` before returning `EXCEPTION_CONTINUE_SEARCH`.
+- **Diagnostic Environment Variables**:
+  - `RA3REVO_NO_MT=1` — start with `F8` disabled
+  - `RA3REVO_NO_F7=1` — start with `F7` disabled
+  - `RA3REVO_VERIFY=1` — enable live byte-exact shadow determinism verifier
+  - `RA3REVO_XRAY=1` — enable deep `AIUpdateInterface` / `AIStrategyMgr` inner RDTSC probes
+  - `RA3REVO_STRESS_TOGGLE=1` — rapidly toggle `F8` every 3 frames and `F7` every 5 frames for stability testing

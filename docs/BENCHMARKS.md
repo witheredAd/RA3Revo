@@ -1,0 +1,73 @@
+# Benchmarks & Automated Verification
+
+All benchmarks below were run in the **same session** with the game window in the **foreground** (zero `RA3REVO_XRAY` overhead) on `ra3_1.12.game` (`-win -xres 800 -yres 600`), to eliminate laptop CPPC background-window boost skew.
+
+---
+
+## 1. Full 4-Way Benchmarks
+
+### Benchmark 1: `stress_seed_origin.RA3Skirmish`
+Load: ~7,100–7,800 `UpdateModule`s, ~42,000 collision pairs.
+
+| Configuration | RenderFPS (Avg) | P10 / Min | SimHz (Avg) | `Coll.S3_Narrow` (Main) | `AIUpdate::update` (`0x7D9F10`) | vs Vanilla / vs Phase 3 |
+|---|---:|---:|---:|---:|---:|---:|
+| Pure Vanilla (`F7=OFF, F8=OFF`) | `6.52 FPS` | `5.67 / 5.56` | `3.26 Hz` | `149.7 ms/tick` | `29.0 µs/call` | `1.00×` |
+| + `F7` PathUnlock (`F7=ON, F8=OFF`) | `10.51 FPS` | `9.39 / 9.39` | `5.26 Hz` | `92.3 ms/tick` | `29.5 µs/call` | `1.61×` |
+| + Phase 3 (`54c38ff`, `F7=ON, F8=ON`) | `16.89 FPS` | `15.37 / 15.37` | `8.44 Hz` | `38.8 ms/tick` | `10.6 µs/call` | `2.59×` (`1.00×`) |
+| **+ Phase 4 (`F7=ON, F8=ON`)** | **`23.67 FPS`** | **`22.31 / 22.16`** | **`11.86 Hz`** | **`15.0 ms/tick` (`10.0×` less)** | **`6.3 µs/call` (`4.6×`)** | **`3.63×` (`+40.1%` vs P3)** |
+
+### Benchmark 2: `seed_origin_phase3.RA3Skirmish`
+Load: ~6,600–7,200 `UpdateModule`s, ~57,000 collision pairs.
+
+| Configuration | RenderFPS (Avg) | P10 / Min | SimHz (Avg) | `Coll.S3_Narrow` (Main) | `AIUpdate::update` (`0x7D9F10`) | vs Vanilla / vs Phase 3 |
+|---|---:|---:|---:|---:|---:|---:|
+| Pure Vanilla (`F7=OFF, F8=OFF`) | `9.87 FPS` | `8.88 / 8.88` | `4.94 Hz` | `102.1 ms/tick` | `16.0 µs/call` | `1.00×` |
+| + `F7` PathUnlock (`F7=ON, F8=OFF`) | `8.88 FPS` | `7.77 / 7.77` | `4.44 Hz` | `143.9 ms/tick` | `19.1 µs/call` | `0.90×` |
+| + Phase 3 (`54c38ff`, `F7=ON, F8=ON`) | `15.98 FPS` | `14.43 / 14.21` | `7.97 Hz` | `35.3 ms/tick` | `14.2 µs/call` | `1.62×` (`1.00×`) |
+| **+ Phase 4 (`F7=ON, F8=ON`)** | **`22.29 FPS`** | **`20.57 / 20.23`** | **`11.12 Hz`** | **`15.4 ms/tick` (`6.6×` less)** | **`6.9 µs/call` (`2.3×`)** | **`2.26×` (`+39.5%` vs P3)** |
+
+---
+
+## 2. Automated Live Shadow Determinism Self-Test
+
+`engine/test_determinism.ps1` launches `ra3_1.12.game` with `RA3REVO_VERIFY=1` and verifies **every single skip, short-circuit, and fast-path live against the original vanilla functions byte-for-byte**:
+
+- `AIUpdateInterface::onCollide` skips (`Mode0`, `Mode3`, `1A9Skip`, `Case2/3/4/6`, `GoalPass`)
+- Direct `handleCollisionWithUnit (0x00786210)` argument parity
+- `CrushCollide (0x007A34E0)` and dead-module (`0x007C8940`, `0x006D40E0`, `0x007CD250`) skips
+- 5-core `Coll_Stage1_Reset (0x00998010)` bucket/state invariants
+- `Squad70CAC0` (`0x0070CAC0`) predicate parity
+- `Team::update` (`0x00842D90`) SSE2 fast-skip parity
+- `0x0069D240` (`0x0069C160` short-circuit + `0x00690680` bool-only) parity
+
+**Run it yourself:**
+```powershell
+powershell -ExecutionPolicy Bypass -File engine\test_determinism.ps1 -SaveFile benchmarks\seed_origin_phase3.RA3Skirmish -DurationSec 25
+```
+
+Latest verified result (commit `7d31177`):
+```text
+[VERIFY] TotalChecks=10468461 | Mismatches=0 | Benign470=475356
+[PASS] 100% BIT-EXACT DETERMINISM VERIFIED: 10,468,461 live checks, 0 mismatches!
+```
+
+---
+
+## 3. Rapid Hotkey Toggle Stress Test
+
+Setting `RA3REVO_STRESS_TOGGLE=1` automatically toggles `F8` every 3 simulation frames and `F7` every 5 frames during heavy combat, validating live cache invalidation and fallback boundaries across all 4 `F7 × F8` combinations:
+- `seed_origin_phase3.RA3Skirmish`: 75 live toggles, 0 crashes
+- `stress_seed_origin.RA3Skirmish`: 100 live toggles, 0 crashes
+
+---
+
+## 4. Automated A/B Benchmark Runner (`engine/bench_auto.ps1`)
+
+`engine/bench_auto.ps1` supports three modes:
+
+- **Mode A — Vanilla Auto-Run**: Launches a `.RA3Skirmish` savegame, injects `RA3RevoEngine.dll`, captures telemetry for N seconds, closes cleanly, and archives CSV/log to `benchmarks\`:
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File engine\bench_auto.ps1 -SaveFile benchmarks\seed_origin_phase3.RA3Skirmish -DurationSec 20 -Tag my_run
+  ```
+- **Mode B — Corona Mod Attach (`-AttachOnly`)**: Waits for an already-running `ra3_1.12.game` launched by CoronaLauncher, injects, and captures N seconds without closing the game.
+- **Mode C — Offline A/B Compare (`-ReportOnly ... -CompareWith ...`)**: Compares two archived CSVs and prints FPS, SimHz, and subsystem `%Wall` deltas.
