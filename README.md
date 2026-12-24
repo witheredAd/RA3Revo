@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.png" alt="RA3Revo — Deterministic Multi-Core Engine & Toolkit for Red Alert 3" width="100%">
+  <img src="assets/banner.png" alt="RA3Revo — Deterministic Multi-Core Engine for Red Alert 3" width="100%">
 </p>
 
 # RA3Revo
