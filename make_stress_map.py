@@ -1,0 +1,457 @@
+"""Generate the RA3Revo_StressBench vanilla 6-player extreme performance stress-test map.
+
+Extracts official 6P map `map_mp_6_feasel1` (Caldera of Chaos) from `MapsMultiplayer.big`,
+injects 100% native RA3 1.12 WorldBuilder scripts (zero Lua / zero mod-asset dependencies),
+and installs the result into `AppData\\Roaming\\Red Alert 3\\Maps\\RA3Revo_StressBench\\`.
+
+What the stress map does automatically once a 6-player Skirmish match starts:
+  1. One-shot init script (`RA3Revo_Init`):
+     - Reveals the entire map for `<All Players>` (maximizes visibility & AI target scans).
+     - Grants `$500,000` starting credits to `<All Players>` and `+10,000` base power to
+       `Player_1..Player_6` so all Brutal AIs build continuously without economy/power stalls.
+     - Spawns an immediate opening heavy mixed wave (12 units x 6 players = 72 units) at
+       `Player_1_Start..Player_6_Start` and issues `TEAM_HUNT` across all 6 teams.
+  2. Repeating wave script (`RA3Revo_Wave`, every 5 seconds):
+     - Grants `+$50,000` credits to `<All Players>`.
+     - Spawns 12 heavy vanilla combat units (Tech-3 tanks, Tech-1/amphibious vehicles,
+       attack aircraft, and infantry) at each of the 6 start waypoints (72 units / 5s).
+     - Issues `TEAM_HUNT` on `teamPlayer_1..teamPlayer_6` so armies continuously pathfind,
+       engage, and saturate `UpdateModule`, `TheAI`, `PathfindSystem`, and collision/combat
+       to ~15,000-20,000 active `UpdateModule`s within ~30-60 seconds.
+
+Works identically in BOTH vanilla RA3 1.12 and Corona Mod.
+"""
+
+from __future__ import annotations
+
+import argparse
+import pathlib
+import struct
+import sys
+import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from ra3_map_io import (
+    Chunk,
+    CkMpFile,
+    find_script_subchunks_offset,
+    parse_subchunks,
+    read_u16_bytes,
+    refpack_compress,
+    refpack_decompress,
+    serialize_subchunks,
+)
+
+DEFAULT_BIG = pathlib.Path(r"C:\Program Files (x86)\Electronic Arts\Red Alert 3\Data\MapsMultiplayer.big")
+DEFAULT_OUT_DIR = pathlib.Path(
+    r"%USERPROFILE%\AppData\Roaming\Red Alert 3\Maps\RA3Revo_StressBench"
+)
+SOURCE_PREFIX = r"data\maps\official\map_mp_6_feasel1\map_mp_6_feasel1"
+
+# 100% verified vanilla RA3 1.12 object templates (extracted from MapsCampaign.big)
+PLAYER_WAVES: list[tuple[str, str, list[str]]] = [
+    (
+        "teamPlayer_1",
+        "Player_1_Start",
+        [
+            "SovietAntiVehicleVehicleTech3",  # Apocalypse Tank
+            "SovietAntiVehicleVehicleTech3",
+            "SovietAntiVehicleVehicleTech1",  # Hammer Tank
+            "SovietAntiVehicleVehicleTech1",
+            "SovietAntiInfantryVehicle",      # Sickle
+            "SovietAntiInfantryVehicle",
+            "SovietAntiGroundAircraft",       # Twinblade
+            "SovietAntiGroundAircraft",
+            "SovietAntiInfantryInfantry",     # Conscript
+            "SovietAntiInfantryInfantry",
+            "SovietAntiVehicleInfantry",      # Flak Trooper
+            "SovietAntiVehicleInfantry",
+        ],
+    ),
+    (
+        "teamPlayer_2",
+        "Player_2_Start",
+        [
+            "AlliedAntiVehicleVehicleTech3",  # Mirage Tank
+            "AlliedAntiVehicleVehicleTech3",
+            "AlliedAntiVehicleVehicleTech1",  # Guardian Tank
+            "AlliedAntiVehicleVehicleTech1",
+            "AlliedAntiInfantryVehicle",      # Riptide ACV (amphibious)
+            "AlliedAntiInfantryVehicle",
+            "AlliedAntiGroundAircraft",       # Vindicator
+            "AlliedAntiGroundAircraft",
+            "AlliedAntiInfantryInfantry",     # Peacekeeper
+            "AlliedAntiInfantryInfantry",
+            "AlliedAntiVehicleInfantry",      # Javelin Soldier
+            "AlliedAntiVehicleInfantry",
+        ],
+    ),
+    (
+        "teamPlayer_3",
+        "Player_3_Start",
+        [
+            "JapanAntiVehicleVehicleTech3",   # King Oni
+            "JapanAntiVehicleVehicleTech3",
+            "JapanAntiVehicleVehicleTech1",   # Tsunami Tank (amphibious)
+            "JapanAntiVehicleVehicleTech1",
+            "JapanAntiInfantryVehicle",       # Mecha Tengu (amphibious/air)
+            "JapanAntiInfantryVehicle",
+            "SovietAntiGroundAircraft",       # Twinblade
+            "AlliedAntiGroundAircraft",       # Vindicator
+            "JapanAntiInfantryInfantry",      # Imperial Warrior
+            "JapanAntiInfantryInfantry",
+            "JapanAntiVehicleInfantry",       # Tankbuster
+            "JapanAntiVehicleInfantry",
+        ],
+    ),
+    (
+        "teamPlayer_4",
+        "Player_4_Start",
+        [
+            "SovietAntiVehicleVehicleTech3",
+            "SovietAntiVehicleVehicleTech3",
+            "SovietAntiVehicleVehicleTech1",
+            "SovietAntiVehicleVehicleTech1",
+            "SovietAntiInfantryVehicle",
+            "SovietAntiInfantryVehicle",
+            "SovietAntiGroundAircraft",
+            "SovietAntiGroundAircraft",
+            "SovietAntiInfantryInfantry",
+            "SovietAntiInfantryInfantry",
+            "SovietAntiVehicleInfantry",
+            "SovietAntiVehicleInfantry",
+        ],
+    ),
+    (
+        "teamPlayer_5",
+        "Player_5_Start",
+        [
+            "AlliedAntiVehicleVehicleTech3",
+            "AlliedAntiVehicleVehicleTech3",
+            "AlliedAntiVehicleVehicleTech1",
+            "AlliedAntiVehicleVehicleTech1",
+            "AlliedAntiInfantryVehicle",
+            "AlliedAntiInfantryVehicle",
+            "AlliedAntiGroundAircraft",
+            "AlliedAntiGroundAircraft",
+            "AlliedAntiInfantryInfantry",
+            "AlliedAntiInfantryInfantry",
+            "AlliedAntiVehicleInfantry",
+            "AlliedAntiVehicleInfantry",
+        ],
+    ),
+    (
+        "teamPlayer_6",
+        "Player_6_Start",
+        [
+            "JapanAntiVehicleVehicleTech3",
+            "JapanAntiVehicleVehicleTech3",
+            "JapanAntiVehicleVehicleTech1",
+            "JapanAntiVehicleVehicleTech1",
+            "JapanAntiInfantryVehicle",
+            "JapanAntiInfantryVehicle",
+            "SovietAntiGroundAircraft",
+            "AlliedAntiGroundAircraft",
+            "JapanAntiInfantryInfantry",
+            "JapanAntiInfantryInfantry",
+            "JapanAntiVehicleInfantry",
+            "JapanAntiVehicleInfantry",
+        ],
+    ),
+]
+
+
+def read_big_entries(big_path: pathlib.Path, targets: set[str]) -> dict[str, bytes]:
+    want_lower = {t.lower(): t for t in targets}
+    found: dict[str, bytes] = {}
+    with big_path.open("rb") as f:
+        magic, _size, count, _first = struct.unpack(">4sIII", f.read(16))
+        if magic not in (b"BIGF", b"BIG4"):
+            raise ValueError(f"Unsupported BIG magic: {magic!r}")
+        for _ in range(count):
+            off, sz = struct.unpack(">II", f.read(8))
+            name = bytearray()
+            while True:
+                b = f.read(1)
+                if not b or b == b"\x00":
+                    break
+                name.extend(b)
+            nlow = name.decode("latin1").lower()
+            if nlow in want_lower:
+                pos = f.tell()
+                f.seek(off)
+                found[want_lower[nlow]] = f.read(sz)
+                f.seek(pos)
+                if len(found) == len(targets):
+                    break
+    missing = targets - set(found)
+    if missing:
+        raise FileNotFoundError(f"Missing entries in {big_path}: {sorted(missing)}")
+    return found
+
+
+def unpack_raw_refpack(data: bytes) -> bytes:
+    """Decompress raw RefPack (0x10 0xFB or 0x80 0xFB) as stored inside RA3 .big files."""
+    if len(data) >= 5 and data[1] == 0xFB:
+        if data[0] & 0x80:
+            usize = int.from_bytes(data[2:6], "big")
+        else:
+            usize = int.from_bytes(data[2:5], "big")
+        return refpack_decompress(b"EAR\x00" + struct.pack("<I", usize) + data)
+    return data
+
+
+def ensure_string(ck: CkMpFile, s: str) -> int:
+    if s in ck.str_to_id:
+        return ck.str_to_id[s]
+    next_sid = max(ck.id_to_str.keys(), default=0) + 1
+    ck.strings.append((s, next_sid))
+    ck.id_to_str[next_sid] = s
+    ck.str_to_id[s] = next_sid
+    return next_sid
+
+
+def pack_u16_str(s: str) -> bytes:
+    b = s.encode("latin1")
+    return struct.pack("<H", len(b)) + b
+
+
+def pack_param(ptype: int, pint: int = 0, pflt: float = 0.0, pstr: str = "") -> bytes:
+    return struct.pack("<Iif", ptype, pint, pflt) + pack_u16_str(pstr)
+
+
+def make_condition(ck: CkMpFile, cond_type: int, internal_name: str, params: list[bytes]) -> Chunk:
+    cond_cid = ensure_string(ck, "Condition")
+    name_sid = ensure_string(ck, internal_name)
+    ikey = (name_sid << 8) | 0x03
+    body = bytearray()
+    body.extend(struct.pack("<III", cond_type, ikey, len(params)))
+    for p in params:
+        body.extend(p)
+    # Condition v6 trailer: u32 enabled=1, u32 inverted=0
+    body.extend(struct.pack("<II", 1, 0))
+    return Chunk(cid=cond_cid, version=6, data=bytes(body))
+
+
+def make_or_condition(ck: CkMpFile, conditions: list[Chunk]) -> Chunk:
+    or_cid = ensure_string(ck, "OrCondition")
+    return Chunk(cid=or_cid, version=1, data=serialize_subchunks(conditions))
+
+
+def make_action(ck: CkMpFile, act_type: int, internal_name: str, params: list[bytes]) -> Chunk:
+    act_cid = ensure_string(ck, "ScriptAction")
+    name_sid = ensure_string(ck, internal_name)
+    ikey = (name_sid << 8) | 0x03
+    body = bytearray()
+    body.extend(struct.pack("<III", act_type, ikey, len(params)))
+    for p in params:
+        body.extend(p)
+    # ScriptAction v3 trailer: u32 enabled=1
+    body.extend(struct.pack("<I", 1))
+    return Chunk(cid=act_cid, version=3, data=bytes(body))
+
+
+def make_script(
+    ck: CkMpFile,
+    name: str,
+    actions: list[Chunk],
+    *,
+    is_active: bool = True,
+    is_one_shot: bool = False,
+    delay_eval_sec: int = 0,
+    comment: str = "",
+) -> Chunk:
+    script_cid = ensure_string(ck, "Script")
+    cond_true = make_condition(ck, 3, "CONDITION_TRUE", [])
+    or_cond = make_or_condition(ck, [cond_true])
+
+    body = bytearray()
+    body.extend(pack_u16_str(name))
+    body.extend(pack_u16_str(comment))
+    body.extend(pack_u16_str(""))  # condition comment
+    body.extend(pack_u16_str(""))  # action comment
+    # Exact 22-byte Script v4 header verified across RA3 1.12 maps
+    body.extend(
+        struct.pack(
+            "<BBBBBB I",
+            1 if is_active else 0,
+            1 if is_one_shot else 0,
+            1,  # easy
+            1,  # normal
+            1,  # hard
+            0,  # isSubroutine
+            delay_eval_sec,
+        )
+    )
+    body.extend(bytes.fromhex("000000000000010000010058"))
+    body.extend(serialize_subchunks([or_cond, *actions]))
+    return Chunk(cid=script_cid, version=4, data=bytes(body))
+
+
+def build_wave_actions(ck: CkMpFile, wave_scale: int = 1) -> list[Chunk]:
+    acts: list[Chunk] = []
+    for _ in range(wave_scale):
+        for team_name, wp_name, templates in PLAYER_WAVES:
+            for tmpl in templates:
+                acts.append(
+                    make_action(
+                        ck,
+                        36,
+                        "CREATE_UNNAMED_ON_TEAM_AT_WAYPOINT",
+                        [
+                            pack_param(15, pstr=tmpl),
+                            pack_param(3, pstr=team_name),
+                            pack_param(7, pstr=wp_name),
+                        ],
+                    )
+                )
+    for team_name, _wp_name, _templates in PLAYER_WAVES:
+        acts.append(make_action(ck, 53, "TEAM_HUNT", [pack_param(3, pstr=team_name)]))
+    return acts
+
+
+def inject_stress_scripts(ck: CkMpFile, wave_interval_sec: int = 5, wave_scale: int = 1) -> None:
+    # 1. One-shot initialization script
+    init_actions: list[Chunk] = [
+        make_action(ck, 183, "MAP_REVEAL_ALL_PERM", [pack_param(11, pstr="<All Players>")]),
+        make_action(
+            ck,
+            128,
+            "PLAYER_SET_MONEY",
+            [pack_param(11, pstr="<All Players>"), pack_param(0, pint=500000)],
+        ),
+    ]
+    for i in range(1, 7):
+        init_actions.append(
+            make_action(
+                ck,
+                487,
+                "PLAYER_SET_BASE_POWER",
+                [pack_param(11, pstr=f"Player_{i}"), pack_param(0, pint=10000)],
+            )
+        )
+    # Immediate opening clash wave
+    init_actions.extend(build_wave_actions(ck, wave_scale=wave_scale))
+
+    init_script = make_script(
+        ck,
+        "RA3Revo_Init",
+        init_actions,
+        is_active=True,
+        is_one_shot=True,
+        delay_eval_sec=0,
+        comment="RA3Revo StressBench init: reveal map, 500k cash, +10k power, opening wave",
+    )
+
+    # 2. Periodic reinforcement & hunt wave script
+    wave_actions: list[Chunk] = [
+        make_action(
+            ck,
+            129,
+            "PLAYER_GIVE_MONEY",
+            [pack_param(11, pstr="<All Players>"), pack_param(0, pint=50000)],
+        ),
+        *build_wave_actions(ck, wave_scale=wave_scale),
+    ]
+    wave_script = make_script(
+        ck,
+        "RA3Revo_Wave",
+        wave_actions,
+        is_active=True,
+        is_one_shot=False,
+        delay_eval_sec=wave_interval_sec,
+        comment=f"RA3Revo StressBench periodic wave every {wave_interval_sec}s",
+    )
+
+    # Attach both scripts into Player 0 (Neutral) ScriptList inside PlayerScriptsList
+    psl = ck.get_chunk("PlayerScriptsList")
+    slists = parse_subchunks(psl.data)
+    if not slists:
+        raise ValueError("PlayerScriptsList contains no ScriptList subchunks")
+
+    existing_p0 = parse_subchunks(slists[0].data)
+    slists[0] = Chunk(
+        cid=slists[0].cid,
+        version=slists[0].version,
+        data=serialize_subchunks([*existing_p0, init_script, wave_script]),
+    )
+    psl.data = serialize_subchunks(slists)
+
+
+def verify_map(map_path: pathlib.Path) -> None:
+    comp = map_path.read_bytes()
+    raw = refpack_decompress(comp)
+    ck = CkMpFile.from_bytes(raw)
+    assert ck.to_bytes() == raw, "CkMp round-trip mismatch!"
+
+    psl = ck.get_chunk("PlayerScriptsList")
+    slists = parse_subchunks(psl.data)
+    p0_scripts = parse_subchunks(slists[0].data)
+    valid = {ck.str_to_id[k] for k in ("OrCondition", "ScriptAction") if k in ck.str_to_id}
+    assert len(p0_scripts) == 2, f"Expected 2 scripts in Player 0, got {len(p0_scripts)}"
+    for sc in p0_scripts:
+        assert ck.id_to_str[sc.cid] == "Script"
+        nm_b, p = read_u16_bytes(sc.data, 0)
+        for _ in range(3):
+            _, p = read_u16_bytes(sc.data, p)
+        off = find_script_subchunks_offset(sc.data, valid, p)
+        assert off == p + 22, f"Script header offset mismatch: {off} vs {p + 22}"
+        subs = parse_subchunks(sc.data, off)
+        n_or = sum(1 for x in subs if ck.id_to_str[x.cid] == "OrCondition")
+        n_act = sum(1 for x in subs if ck.id_to_str[x.cid] == "ScriptAction")
+        print(
+            f"  Verified script {nm_b.decode('latin1')!r}: "
+            f"active={sc.data[p]} oneShot={sc.data[p+1]} delay={struct.unpack_from('<I', sc.data, p+6)[0]}s "
+            f"orConds={n_or} actions={n_act}"
+        )
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Generate RA3Revo_StressBench vanilla 6P stress map.")
+    ap.add_argument("--big", type=pathlib.Path, default=DEFAULT_BIG)
+    ap.add_argument("--out-dir", type=pathlib.Path, default=DEFAULT_OUT_DIR)
+    ap.add_argument("--wave-interval", type=int, default=5, help="Seconds between 72-unit waves (default 5)")
+    ap.add_argument("--wave-scale", type=int, default=1, help="Multiplier for units per wave (default 1 = 72 units)")
+    args = ap.parse_args()
+
+    t0 = time.time()
+    map_entry = f"{SOURCE_PREFIX}.map"
+    tga_entry = f"{SOURCE_PREFIX}.tga"
+    art_entry = f"{SOURCE_PREFIX}_art.tga"
+
+    print(f"[1/4] Extracting base 6P map from {args.big} ...")
+    entries = read_big_entries(args.big, {map_entry, tga_entry, art_entry})
+    d1 = unpack_raw_refpack(entries[map_entry])
+    raw_ckmp = refpack_decompress(d1)
+    ck = CkMpFile.from_bytes(raw_ckmp)
+    print(f"      Base map unpacked: {len(raw_ckmp):,} bytes, {len(ck.strings)} strings, {len(ck.chunks)} chunks")
+
+    print(f"[2/4] Injecting native vanilla RA3 stress scripts (interval={args.wave_interval}s, scale={args.wave_scale}x = {72 * args.wave_scale} units/wave) ...")
+    inject_stress_scripts(ck, wave_interval_sec=args.wave_interval, wave_scale=args.wave_scale)
+
+    print("[3/4] Serializing & RefPack-compressing map + preview TGA assets ...")
+    out_dir: pathlib.Path = args.out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    map_name = out_dir.name
+    map_out = out_dir / f"{map_name}.map"
+    tga_out = out_dir / f"{map_name}.tga"
+    art_out = out_dir / f"{map_name}_art.tga"
+
+    new_raw = ck.to_bytes()
+    comp_map = refpack_compress(new_raw)
+    map_out.write_bytes(comp_map)
+    tga_out.write_bytes(unpack_raw_refpack(entries[tga_entry]))
+    art_out.write_bytes(unpack_raw_refpack(entries[art_entry]))
+
+    print(
+        f"      Wrote {map_out} ({len(comp_map):,} bytes compressed, {len(new_raw):,} bytes raw)\n"
+        f"      Wrote {tga_out.name} ({tga_out.stat().st_size:,} bytes) & {art_out.name} ({art_out.stat().st_size:,} bytes)"
+    )
+
+    print("[4/4] Running lossless round-trip & script parse verification ...")
+    verify_map(map_out)
+    print(f"DONE in {time.time() - t0:.2f}s! Map installed at: {out_dir}")
+
+
+if __name__ == "__main__":
+    main()

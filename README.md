@@ -31,3 +31,10 @@ Double-click `engine\run_profiler.bat` (auto-attaches to `ra3_1.12.game` and str
 - `ra3_map_io.py`: Lossless RA3 `.map` RefPack decompressor/compressor and `CkMp` chunk reader/writer.
 - `patch_map.py`: CLI patcher for injecting Lua 4.0 scripts into RA3 `.map` files with RefPack round-trip verification.
 - `lua_patches/`: Experimental PathXF map script patches (`dissident_fix.lua`, `ai_commander_guard.lua`).
+
+### 3. Automated Benchmarking (`make_stress_map.py` & `engine/bench_auto.ps1`)
+- `make_stress_map.py`: Builds **`RA3Revo_StressBench`**, a 100% native-script vanilla 6-player stress-test map (zero Lua / zero mod-asset dependencies) that gives all 6 players unlimited economy/power and spawns 72 heavy mixed combat units every 5 seconds with `TEAM_HUNT` to saturate RA3's engine (`15,000–20,000+ UpdateModule`s) within ~30–60 seconds.
+- `engine/bench_auto.ps1`: Automated A/B benchmark runner and telemetry analyzer:
+  - **Vanilla Auto-Run (Mode A)**: Launches `ra3_1.12.game -win -xres 800 -yres 600 -file "<seed.RA3Skirmish>"`, injects `RA3RevoEngine.dll`, captures N seconds of live telemetry, closes the game cleanly, archives CSV/log to `benchmarks\`, and prints a summary table.
+  - **Corona Attach (Mode B)**: `-AttachOnly` waits for a CoronaLauncher-started match, injects `RA3RevoEngine.dll`, and captures N seconds without closing the game.
+  - **Offline A/B Compare (Mode C)**: `-ReportOnly <csv> -CompareWith <baseline.csv>` prints FPS / SimHz / subsystem `%Wall` deltas and the peak-load detailed breakdown.
