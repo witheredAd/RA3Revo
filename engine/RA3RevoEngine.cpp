@@ -4,6 +4,7 @@
 #include <mmsystem.h>
 #include <intrin.h>
 #include <emmintrin.h>
+#include <cmath>
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -92,6 +93,9 @@ enum BucketId {
     B_COLL_S3_ONCOLLIDE,   // 0x6FD190 CollideModule dispatch
     B_STRAT_89D720,        // 0x89D720
     B_STRAT_8D0300,        // 0x8D0300
+    B_STRAT_SUB0,          // AIStrategyMgr +0x20 vfn+0x18
+    B_STRAT_SUB1,          // AIStrategyMgr +0x7C vfn+0x18
+    B_STRAT_SUB2,          // AIStrategyMgr +0xA4 vfn+0x18
     B_COUNT
 };
 
@@ -144,6 +148,9 @@ static const char* const kBucketNames[B_COUNT] = {
     "        Coll.OnCollide(6FD190)",
     "        Strat.sub_89D720",
     "        Strat.sub_8D0300",
+    "        Strat.Sub0(+0x20)",
+    "        Strat.Sub1(+0x7C)",
+    "        Strat.Sub2(+0xA4)",
 };
 
 struct BucketStats {
@@ -270,11 +277,67 @@ inline void recordCollModSample(uintptr_t vt, uintptr_t fn, uint64_t dtCycles) {
     }
 }
 
-// Flat POD job buffer for deterministic 5-core Collision Stage 3 (Narrow-Phase + Full OnCollide Pre-Eval)
+// Flat POD job buffer for deterministic 5-core Collision Stage 3 (Narrow-Phase + Per-Object Pre-Pass + Full OnCollide Pre-Eval)
+struct ObjCollMeta {
+    uintptr_t coll;
+    uintptr_t obj;
+    uintptr_t tmpl;
+    uintptr_t ai;
+    uintptr_t aiMod;
+    uintptr_t crushMod;
+    void*     goalObj;
+    uint32_t  objId;
+    uint32_t  tmplC0;
+    uint32_t  tmplCC;
+    uint32_t  tmplD4;
+    uint32_t  selfPrio;
+    uint32_t  waitLim;
+    float     maxSpd75C;
+    float     curSpd6DD;
+    int8_t    crusherLv;
+    int8_t    crushableLv;
+    uint8_t   f1; // bit0=canAirHover, bit1=aiPermEarly, bit2=aiPermPostSt5, bit3=aiSpecSkipSelf,
+                  // bit4=otherAiReject, bit5=isMoving, bit6=onCooldown, bit7=waitOk
+    uint8_t   f2; // bit0=hasContain, bit1=hasTransport3EC, bit2=statusBit5, bit3=flag8CBit6,
+                  // bit4=selfFlagsSkip, bit5=crushOtherSkip, bit6=crushSelfSkip, bit7=hasOtherNonCrushMod
+};
+constexpr uint32_t MAX_OBJ_META = 8192;
+constexpr uint32_t OBJ_META_HT_SIZE = 16384;
+constexpr uint32_t OBJ_META_HT_MASK = OBJ_META_HT_SIZE - 1;
+ObjCollMeta g_objMeta[MAX_OBJ_META];
+uint32_t    g_objMetaCount = 0;
+
+struct ObjMetaHtSlot {
+    uintptr_t coll;
+    uint32_t  gen;
+    uint16_t  idx;
+    uint16_t  pad;
+};
+ObjMetaHtSlot g_objMetaHt[OBJ_META_HT_SIZE]{};
+uint32_t      g_objMetaGen = 1;
+
+inline uint16_t internObjMeta(uintptr_t coll) {
+    uint32_t h = static_cast<uint32_t>((coll >> 4) * 2654435761u) & OBJ_META_HT_MASK;
+    for (uint32_t p = 0; p < 64; ++p) {
+        ObjMetaHtSlot& s = g_objMetaHt[(h + p) & OBJ_META_HT_MASK];
+        if (s.gen != g_objMetaGen) {
+            if (g_objMetaCount >= MAX_OBJ_META) return 0xFFFFu;
+            uint16_t idx = static_cast<uint16_t>(g_objMetaCount++);
+            g_objMeta[idx].coll = coll;
+            s.coll = coll;
+            s.gen  = g_objMetaGen;
+            s.idx  = idx;
+            return idx;
+        }
+        if (s.coll == coll) return s.idx;
+    }
+    return 0xFFFFu;
+}
+
 struct CollDirRes {
     uint8_t  aiMode;    // 0=SkipPerm, 1=RunFull7B78D0, 2=RunDirect786210, 3=SkipSpec
     uint8_t  blockType; // 1..10 from 0x76CEB0 (when aiMode==2)
-    uint8_t  dirFlags;  // bit0=otherMov, bit1=relIsAlly(rel==2), bit2=onCooldown, bit3=vehVsInf
+    uint8_t  dirFlags;  // bit0=otherMov, bit1=relIsAlly(rel==2), bit2=onCooldown, bit3=vehVsInf, bit4=b4FastCapValid
     uint8_t  otherMods; // bit0=runCrushCollide, bit1=runOtherNonCrush
     uint32_t selfPrio;  // arg5 to 0x786210
     uint32_t otherPrio; // arg6 to 0x786210
@@ -287,6 +350,8 @@ struct CollJob {
     uintptr_t  collA;
     uintptr_t  collB;
     uint32_t   initState;
+    uint16_t   metaA;
+    uint16_t   metaB;
     uint8_t    flags; // bit0=activeHit, bit7=exoticFallback
     uint8_t    pad[3];
     CollDirRes dirA;
@@ -297,13 +362,85 @@ CollJob g_collJobs[MAX_COLL_JOBS];
 uint32_t g_collJobCount = 0;
 
 struct CollBatchCtx {
-    CollJob* jobs;
-    uint32_t count;
-    uint32_t numChunks;
-    uint32_t curFrame;
-    uint32_t repathWaitFrames;
-    bool     filterOnCollide;
+    CollJob*     jobs;
+    ObjCollMeta* metas;
+    uint32_t     count;
+    uint32_t     metaCount;
+    uint32_t     numChunks;
+    uint32_t     curFrame;
+    uint32_t     repathWaitFrames;
+    bool         filterOnCollide;
 };
+
+// Parallel Stage 1 Reset (0x00998010) context
+struct Stage1ResetCtx {
+    uintptr_t inner;
+    uint32_t  numChunks;
+    uintptr_t deadPairs[ra3::WorkerPool::MAX_WORKERS + 1][1024];
+    uint32_t  deadCount[ra3::WorkerPool::MAX_WORKERS + 1];
+    std::atomic<bool> overflow{false};
+};
+Stage1ResetCtx g_stage1Ctx{};
+
+// Live Shadow Determinism Verifier (enabled via RA3REVO_VERIFY=1, zero overhead when off!)
+bool g_verifyEnabled = false;
+bool g_xrayEnabled   = false;
+uint64_t g_verifyChecks      = 0;
+uint64_t g_verifyMismatches  = 0;
+uint64_t g_verifyBenign470   = 0;
+uint64_t g_verifyAiSkipChk   = 0;
+uint64_t g_verifyDir786Chk   = 0;
+uint64_t g_verifyCrushChk    = 0;
+uint64_t g_verifySquadChk    = 0;
+uint64_t g_verifyTeamChk     = 0;
+uint64_t g_verifyS1Chk       = 0;
+uint64_t g_verify690680Chk   = 0;
+uint64_t g_verify69C160Chk   = 0;
+uint64_t g_verifyB4FastChk   = 0;
+uint32_t g_verifyMismatchLogs = 0;
+
+// 1-slot handoff from Hook_69C160_ShortCircuit -> Hook_690680_BoolOnly (avoids duplicate scan!)
+void*    g_pass690680Ctx      = nullptr;
+void*    g_pass690680Obj      = nullptr;
+uint32_t g_pass690680IgnoreId = 0;
+
+// AIUpdateInterface::update (0x007D9F10) & Path/Strat inner X-Ray (enabled via RA3REVO_XRAY=1)
+enum AiuProbeId {
+    AIU_7560C0 = 0,
+    AIU_7558B0,
+    AIU_837E90,
+    AIU_4E8BF0,
+    AIU_830320,
+    AIU_7A9870,
+    AIU_73AEA0,
+    AIU_7215B0,
+    AIU_70CAC0,
+    AIU_69D240,
+    AIU_69C160,
+    AIU_690680,
+    AIU_S1_8A71E0,
+    AIU_S1_8D3D50,
+    AIU_S1_8C95A0,
+    AIU_S1_8D0390,
+    AIU_S1_8C9290,
+    AIU_S1_8BE330,
+    AIU_S1_VFN2C,
+    AIU_COUNT
+};
+static const char* const kAiuNames[AIU_COUNT] = {
+    "7560C0", "7558B0", "837E90(TgtH)", "4E8BF0", "830320",
+    "7A9870(Loc)", "73AEA0", "7215B0", "70CAC0(Grp)", "69D240(Pass)",
+    "69C160", "690680", "S1:8A71E0", "S1:8D3D50", "S1:8C95A0", "S1:8D0390",
+    "S1:8C9290", "S1:8BE330", "S1:Vfn2C"
+};
+uint64_t g_aiuCycles[AIU_COUNT]{};
+uint32_t g_aiuCalls[AIU_COUNT]{};
+uintptr_t g_stratSubVts[3]{};
+uintptr_t g_strat8C9Vfn2C = 0;
+uint64_t g_s3CrushRan = 0;
+uint64_t g_s3NonCrushRan = 0;
+uint64_t g_s3B4InlineRan = 0;
+uint64_t g_p69C160ShortCut = 0;
 
 // Open-addressing dirty-object set for speculative parallel validation (16384 slots = zero overflow!)
 constexpr uint32_t MUTATED_SET_SIZE = 16384;
@@ -766,31 +903,309 @@ inline bool canObjAirHover(uintptr_t obj) {
     return (*reinterpret_cast<uint8_t*>(locoTmpl + 0x08) & 8u) != 0;
 }
 
-// Complete 100% pure read-only parallel evaluator for AIUpdateInterface::onCollide (0x007B78D0 + 0x00796AA0 + 0x0076CEB0).
-// Fills `out.aiMode`:
-//   0 = IMMUTABLE guaranteed NO-OP (safe to skip unconditionally)
-//   1 = MUST RUN full 0x007B78D0 on Main Thread (air/hover, garrison, transport, or rare edge)
-//   2 = DIRECT CALL 0x00786210(ai, selfObj, otherObj, blockType, otherMov, selfPrio, otherPrio) on Main Thread!
-//       (Unless [ai+0x1A9] already became 1 earlier this tick -> 1ns skip!)
-//   3 = SPECULATIVE NO-OP (safe to skip iff neither obj mutated OR [ai+0x1A9] != 0!)
-inline void evalAIOnCollideParallel(uintptr_t mod, uintptr_t otherObj, uint32_t curFrame, uint32_t repathWaitFrames, CollDirRes& out) {
-    if (*reinterpret_cast<uint8_t*>(mod + 0x414) != 0) { out.aiMode = 0; return; }
-    if (*reinterpret_cast<uint8_t*>(mod + 0x415) != 0) { out.aiMode = 0; return; }
-    if (*reinterpret_cast<uint32_t*>(mod + 0x174) > curFrame) { out.aiMode = 0; return; }
+// Complete 100% pure read-only parallel Stage 1 Reset (0x00998010) across 5 cores!
+// Disjoint bucket ranges -> disjoint writes to pair->state (+0x10 = 0).
+// Rare dead pairs (nodeA->coll==0 || nodeB->coll==0) are recorded in per-chunk lists
+// and unlinked sequentially on the Main Thread in exact bucket order into [inner+0xC05C]!
+void parallelStage1ResetChunk(uint32_t chunkIdx, void* ctxPtr) {
+    auto* ctx = reinterpret_cast<Stage1ResetCtx*>(ctxPtr);
+    uint32_t bStart = (chunkIdx * static_cast<uint32_t>(ra3::NUM_CollInner_Buckets)) / ctx->numChunks;
+    uint32_t bEnd   = ((chunkIdx + 1) * static_cast<uint32_t>(ra3::NUM_CollInner_Buckets)) / ctx->numChunks;
+    auto* buckets = reinterpret_cast<uintptr_t*>(ctx->inner + ra3::OFF_CollInner_Buckets);
+    uint32_t dCnt = 0;
 
-    uint32_t otherId = *reinterpret_cast<uint32_t*>(otherObj + 0xDC);
+    for (uint32_t b = bStart; b < bEnd; ++b) {
+        uintptr_t pair = buckets[b];
+        while (pair) {
+            uintptr_t next = *reinterpret_cast<uintptr_t*>(pair + 0x30);
+            uintptr_t nA   = *reinterpret_cast<uintptr_t*>(pair + 0x00);
+            uintptr_t nB   = *reinterpret_cast<uintptr_t*>(pair + 0x04);
+            if (*reinterpret_cast<uint32_t*>(nA + 0x14) != 0 || *reinterpret_cast<uint32_t*>(nB + 0x14) != 0) {
+                if (*reinterpret_cast<uintptr_t*>(nA + 0x04) != 0 && *reinterpret_cast<uintptr_t*>(nB + 0x04) != 0) {
+                    *reinterpret_cast<uint32_t*>(pair + 0x10) = 0;
+                } else {
+                    if (dCnt < 1024) {
+                        ctx->deadPairs[chunkIdx][dCnt++] = pair;
+                    } else {
+                        ctx->overflow.store(true, std::memory_order_relaxed);
+                    }
+                }
+            }
+            pair = next;
+        }
+    }
+    ctx->deadCount[chunkIdx] = dCnt;
+}
+
+void runParallelStage1Reset(uintptr_t inner) {
+    uint32_t nChunks = std::min<uint32_t>(g_pool.workerCount() + 1u, ra3::WorkerPool::MAX_WORKERS + 1u);
+    if (nChunks < 2) {
+        reinterpret_cast<FnVoidThiscall>(ra3::FN_Coll_Stage1_Reset)(reinterpret_cast<void*>(inner));
+        return;
+    }
+    g_stage1Ctx.inner = inner;
+    g_stage1Ctx.numChunks = nChunks;
+    g_stage1Ctx.overflow.store(false, std::memory_order_relaxed);
+    for (uint32_t c = 0; c < nChunks; ++c) g_stage1Ctx.deadCount[c] = 0;
+
+    g_pool.parallelFor(nChunks, &parallelStage1ResetChunk, &g_stage1Ctx);
+
+    if (g_stage1Ctx.overflow.load(std::memory_order_relaxed)) {
+        reinterpret_cast<FnVoidThiscall>(ra3::FN_Coll_Stage1_Reset)(reinterpret_cast<void*>(inner));
+        return;
+    }
+
+    // Sequential unlink in EXACT bucket order -> bit-exact freelist [inner+0xC05C]!
+    for (uint32_t c = 0; c < nChunks; ++c) {
+        uint32_t n = g_stage1Ctx.deadCount[c];
+        for (uint32_t i = 0; i < n; ++i) {
+            uintptr_t pair = g_stage1Ctx.deadPairs[c][i];
+            uintptr_t next = *reinterpret_cast<uintptr_t*>(pair + 0x30);
+            uintptr_t prevPtr = *reinterpret_cast<uintptr_t*>(pair + 0x2C);
+            if (next) {
+                *reinterpret_cast<uintptr_t*>(next + 0x2C) = prevPtr;
+            }
+            *reinterpret_cast<uintptr_t*>(prevPtr) = next;
+            *reinterpret_cast<uintptr_t*>(pair + 0x2C) = 0;
+            uintptr_t flHead = *reinterpret_cast<uintptr_t*>(inner + 0xC05C);
+            *reinterpret_cast<uintptr_t*>(pair + 0x30) = flHead;
+            *reinterpret_cast<uintptr_t*>(inner + 0xC05C) = pair;
+        }
+    }
+    *reinterpret_cast<uint32_t*>(inner + 0xC060) = static_cast<uint32_t>(ra3::NUM_CollInner_Buckets - 1);
+    *reinterpret_cast<uintptr_t*>(inner + 0xC064) = 0;
+
+    if (g_verifyEnabled) {
+        g_verifyChecks++;
+        g_verifyS1Chk++;
+        auto* buckets = reinterpret_cast<uintptr_t*>(inner + ra3::OFF_CollInner_Buckets);
+        for (size_t b = 0; b < ra3::NUM_CollInner_Buckets; ++b) {
+            uintptr_t pair = buckets[b];
+            while (pair) {
+                uintptr_t nA = *reinterpret_cast<uintptr_t*>(pair + 0x00);
+                uintptr_t nB = *reinterpret_cast<uintptr_t*>(pair + 0x04);
+                if (*reinterpret_cast<uint32_t*>(nA + 0x14) != 0 || *reinterpret_cast<uint32_t*>(nB + 0x14) != 0) {
+                    if (*reinterpret_cast<uintptr_t*>(nA + 0x04) == 0 || *reinterpret_cast<uintptr_t*>(nB + 0x04) == 0 ||
+                        *reinterpret_cast<uint32_t*>(pair + 0x10) != 0) {
+                        g_verifyMismatches++;
+                        if (g_logFile && g_verifyMismatchLogs < 32) {
+                            g_verifyMismatchLogs++;
+                            fprintf(g_logFile, "[VERIFY-MISMATCH] Stage1Reset bucket=%zu pair=0x%08X state=%u\n",
+                                    b, static_cast<unsigned>(pair), *reinterpret_cast<uint32_t*>(pair + 0x10));
+                            fflush(g_logFile);
+                        }
+                        break;
+                    }
+                }
+                pair = *reinterpret_cast<uintptr_t*>(pair + 0x30);
+            }
+        }
+    }
+}
+
+// Phase 4B: 5-Core Per-Object Pre-Pass — computes all per-unit invariants ONCE per ~1,800 unique colliders
+// instead of redundantly 80,000+ times per tick!
+void parallelObjMetaChunk(uint32_t chunkIdx, void* ctxPtr) {
+    auto* ctx = reinterpret_cast<CollBatchCtx*>(ctxPtr);
+    uint32_t start = (chunkIdx * ctx->metaCount) / ctx->numChunks;
+    uint32_t end   = ((chunkIdx + 1) * ctx->metaCount) / ctx->numChunks;
+    if (start >= end) return;
+
+    int64_t t0 = qpcNow();
+    for (uint32_t i = start; i < end; ++i) {
+        ObjCollMeta& m = ctx->metas[i];
+        uintptr_t coll = m.coll;
+        uintptr_t obj  = coll - 0x74;
+        uintptr_t tmpl = *reinterpret_cast<uintptr_t*>(obj + 0x04);
+        uintptr_t ai   = *reinterpret_cast<uintptr_t*>(obj + 0x374);
+
+        m.obj    = obj;
+        m.tmpl   = tmpl;
+        m.ai     = ai;
+        m.aiMod  = 0;
+        m.crushMod = 0;
+        m.goalObj  = nullptr;
+        m.objId    = *reinterpret_cast<uint32_t*>(obj + 0xDC);
+        m.tmplC0   = *reinterpret_cast<uint32_t*>(tmpl + 0xC0);
+        m.tmplCC   = *reinterpret_cast<uint32_t*>(tmpl + 0xCC);
+        m.tmplD4   = *reinterpret_cast<uint32_t*>(tmpl + 0xD4);
+        m.waitLim  = 0;
+
+        uint32_t prio = *reinterpret_cast<uint32_t*>(*reinterpret_cast<uintptr_t*>(tmpl + 0x14) + 0x12C);
+        if (((*reinterpret_cast<uint32_t*>(obj + 0x90)) >> 21) & 1u) prio += 100u;
+        m.selfPrio = prio;
+
+        uint8_t f1 = 0;
+        uint8_t f2 = 0;
+
+        // Scan collide module vector ONCE per object!
+        uintptr_t beg = *reinterpret_cast<uintptr_t*>(coll + 0x2A0);
+        uintptr_t endM = *reinterpret_cast<uintptr_t*>(coll + 0x2A4);
+        if (endM > beg) {
+            auto** mods = reinterpret_cast<uintptr_t**>(beg);
+            size_t cnt = (endM - beg) >> 2;
+            for (size_t k = 0; k < cnt; ++k) {
+                uintptr_t mod = reinterpret_cast<uintptr_t>(mods[k]);
+                uintptr_t fn  = *reinterpret_cast<uintptr_t*>(*reinterpret_cast<uintptr_t*>(mod));
+                if (fn == ra3::FN_AIUpdate_OnCollide) {
+                    if (!m.aiMod) m.aiMod = mod;
+                    else f2 |= 0x80u;
+                } else if (fn == ra3::FN_CrushCollide_OnCollide) {
+                    if (!m.crushMod) m.crushMod = mod;
+                    else f2 |= 0x80u;
+                } else if (fn == 0x007C8940u) {
+                    if (*reinterpret_cast<uint8_t*>(mod + 0x1Cu) != 0) f2 |= 0x80u;
+                } else if (fn == 0x006D40E0u) {
+                    // Audited CollideMod_6D40E0: calls [mod-4]->vfn+0x10(otherObj) first!
+                    //   0x007A8B80 always returns false (100% no-op!)
+                    //   0x00791FD0 returns false when [base+0x24]==[base+0x28] || [base+0x20]==0!
+                    uintptr_t base4 = mod - 4;
+                    uintptr_t fn10 = *reinterpret_cast<uintptr_t*>(*reinterpret_cast<uintptr_t*>(base4) + 0x10);
+                    if (fn10 == 0x007A8B80u) {
+                        // always no-op!
+                    } else if (fn10 == 0x00791FD0u) {
+                        if (*reinterpret_cast<uintptr_t*>(base4 + 0x24) != *reinterpret_cast<uintptr_t*>(base4 + 0x28) &&
+                            *reinterpret_cast<uintptr_t*>(base4 + 0x20) != 0) {
+                            f2 |= 0x80u;
+                        }
+                    } else {
+                        f2 |= 0x80u;
+                    }
+                } else if (fn == 0x007CD250u) {
+                    // Audited CollideMod_7CD250: returns immediately with ZERO writes when dword[mod+0x14] == 0!
+                    if (*reinterpret_cast<uint32_t*>(mod + 0x14u) != 0) f2 |= 0x80u;
+                } else {
+                    f2 |= 0x80u;
+                }
+            }
+        }
+
+        // Common object flags
+        if ((*reinterpret_cast<uintptr_t*>(obj + 0x328) != 0) ||
+            (*reinterpret_cast<uintptr_t*>(obj + 0x32C) != *reinterpret_cast<uintptr_t*>(obj + 0x330))) {
+            f2 |= 0x01u; // hasContain
+        }
+        if (*reinterpret_cast<uint32_t*>(obj + 0x3EC) != 0) f2 |= 0x02u; // hasTransport3EC
+        if ((*reinterpret_cast<uint32_t*>(obj + 0x26C) & 0x20u) != 0) f2 |= 0x04u; // statusBit5
+        if (((*reinterpret_cast<uint32_t*>(obj + 0x8C)) >> 6) & 1u) f2 |= 0x08u; // flag8CBit6
+        if (((*reinterpret_cast<uint32_t*>(obj + 0x80)) >> 4) & 1u) f2 |= 0x10u; // selfFlagsSkip (== coll+0x0C)
+
+        // Air/hover flag
+        uintptr_t loco = ai ? *reinterpret_cast<uintptr_t*>(ai + 0x21C) : 0;
+        bool airHover = ((m.tmplC0 >> 14) & 1u) != 0;
+        if (!airHover && loco) {
+            uintptr_t locoTmpl = *reinterpret_cast<uintptr_t*>(loco + 0x04);
+            airHover = ((*reinterpret_cast<uint8_t*>(locoTmpl + 0x08) & 8u) != 0);
+        }
+        if (airHover) f1 |= 0x01u;
+
+        // Precompute speeds ONCE per object for blockType==4 inline fast-path!
+        m.maxSpd75C = 0.0f;
+        m.curSpd6DD = 0.0f;
+        if (loco) {
+            m.maxSpd75C = reinterpret_cast<float(__thiscall*)(void*, void*)>(0x0075C8C0u)(
+                reinterpret_cast<void*>(loco), reinterpret_cast<void*>(obj));
+            float rawSpd = *reinterpret_cast<const float*>(loco + 0x38);
+            if (rawSpd > *reinterpret_cast<const float*>(0x00BE8B30u)) {
+                m.curSpd6DD = rawSpd;
+            }
+        }
+
+        // AI invariants
+        if (ai) {
+            uintptr_t vtAI = *reinterpret_cast<uintptr_t*>(ai);
+            uint8_t mov = reinterpret_cast<FnBoolU8>(ra3::FN_AI_IsMoving)(reinterpret_cast<void*>(ai), 0);
+            if (mov) f1 |= 0x20u;
+            uint8_t v274 = reinterpret_cast<FnBoolThiscall>(*reinterpret_cast<uintptr_t*>(vtAI + 0x274))(reinterpret_cast<void*>(ai));
+            uint8_t s6EF = reinterpret_cast<FnBoolThiscall>(ra3::FN_AI_Sub6EF8A0)(reinterpret_cast<void*>(ai));
+            if (!v274 || s6EF) f1 |= 0x10u; // otherAiReject
+
+            bool specSelf = (!mov || !v274 || s6EF);
+            if (!specSelf && loco && (((*reinterpret_cast<uint32_t*>(loco + 0x40)) >> 7) & 1u)) specSelf = true;
+            if (!specSelf && ((m.tmplC0 >> 10) & 1u)) {
+                uintptr_t sm = *reinterpret_cast<uintptr_t*>(ai + 0x3C);
+                uintptr_t st = sm ? *reinterpret_cast<uintptr_t*>(sm + 4) : 0;
+                uint32_t stId = st ? *reinterpret_cast<uint32_t*>(st + 4) : 0xF423Fu;
+                if (stId == 0x12u) specSelf = true;
+            }
+            if (specSelf) f1 |= 0x08u;
+
+            if (m.aiMod) {
+                if (*reinterpret_cast<uint8_t*>(m.aiMod + 0x414) != 0 ||
+                    *reinterpret_cast<uint8_t*>(m.aiMod + 0x415) != 0 ||
+                    *reinterpret_cast<uint32_t*>(m.aiMod + 0x174) > ctx->curFrame) {
+                    f1 |= 0x02u; // aiPermEarly
+                }
+                if (((m.tmplD4 >> 12) & 1u) != 0 || *reinterpret_cast<uint8_t*>(ai + 0x1A9) != 0) {
+                    f1 |= 0x04u; // aiPermPostSt5
+                }
+                uint32_t elapsed = ctx->curFrame - *reinterpret_cast<uint32_t*>(ai + 0x1A0);
+                if (elapsed < ctx->repathWaitFrames) f1 |= 0x40u; // onCooldown
+                uint32_t wl = reinterpret_cast<FnU32_0>(0x006D8E40u)(reinterpret_cast<void*>(obj)) * 2u + 1u;
+                m.waitLim = wl;
+                if (*reinterpret_cast<uint32_t*>(ai + 0x190) <= wl) f1 |= 0x80u; // waitOk
+            }
+
+            m.goalObj = reinterpret_cast<FnPtrThiscall0>(*reinterpret_cast<uintptr_t*>(vtAI + 0x24C))(reinterpret_cast<void*>(ai));
+        }
+
+        // CrushCollide invariants (precomputed ONCE per object!)
+        m.crusherLv   = reinterpret_cast<FnI8Thiscall>(ra3::FN_Obj_GetCrusherLevel)(reinterpret_cast<void*>(obj));
+        m.crushableLv = reinterpret_cast<FnI8Thiscall>(ra3::FN_Obj_GetCrushableLevel)(reinterpret_cast<void*>(obj));
+
+        bool crushOtherSkip = ((*reinterpret_cast<uint8_t*>(obj + 0x471) & 1u) != 0) || (((m.tmplCC >> 10) & 1u) != 0);
+        if (!crushOtherSkip) {
+            if (!reinterpret_cast<FnPtrThiscall0>(0x006DD170u)(reinterpret_cast<void*>(obj))) {
+                crushOtherSkip = true;
+            } else if (*reinterpret_cast<uint8_t*>(tmpl + 0x311) == 0 &&
+                       (((*reinterpret_cast<uint32_t*>(obj + 0x98)) >> 27) & 1u) == 0) {
+                if ((((*reinterpret_cast<uint32_t*>(obj + 0x84)) >> 19) & 1u) != 0 || !loco) {
+                    crushOtherSkip = true;
+                } else {
+                    float spd = *reinterpret_cast<const float*>(loco + 0x38);
+                    if (spd <= *reinterpret_cast<const float*>(0x00BE8B30u) ||
+                        spd <= *reinterpret_cast<const float*>(0x00BE6670u)) {
+                        crushOtherSkip = true;
+                    }
+                }
+            }
+        }
+        if (crushOtherSkip) f2 |= 0x20u;
+
+        bool crushSelfSkip = ((*reinterpret_cast<uint8_t*>(obj + 0x9A) & 1u) != 0) ||
+                             ((*reinterpret_cast<uint8_t*>(obj + 0x471) & 1u) != 0) ||
+                             ((f2 & 0x08u) != 0);
+        if (!crushSelfSkip) {
+            uintptr_t body = *reinterpret_cast<uintptr_t*>(obj + 0x378);
+            if (body && *reinterpret_cast<uint8_t*>(body + 0xE0) != 0) crushSelfSkip = true;
+        }
+        if (crushSelfSkip) f2 |= 0x40u;
+
+        m.f1 = f1;
+        m.f2 = f2;
+    }
+    int64_t dt = qpcNow() - t0;
+    g_mtWorkerTotalTicks.fetch_add(dt, std::memory_order_relaxed);
+}
+
+// Complete 100% pure read-only parallel evaluator for AIUpdateInterface::onCollide (0x007B78D0 + 0x00796AA0 + 0x0076CEB0)
+// using precomputed ObjCollMeta (ZERO redundant virtual/function calls across 83k+ pair directions!).
+inline void evalAIOnCollideMeta(const ObjCollMeta& ms, const ObjCollMeta& mo, CollDirRes& out) {
+    if (ms.f1 & 0x02u) { out.aiMode = 0; return; } // aiPermEarly (414/415/174>frame)
+
+    uintptr_t mod = ms.aiMod;
+    uint32_t otherId = mo.objId;
     if (otherId == *reinterpret_cast<uint32_t*>(mod + 0x158)) { out.aiMode = 0; return; }
 
-    uintptr_t ai = mod - 0x28;
+    uintptr_t ai = ms.ai;
     uintptr_t ignBeg = *reinterpret_cast<uintptr_t*>(ai + 0x474);
     uintptr_t ignEnd = *reinterpret_cast<uintptr_t*>(ai + 0x478);
     for (uintptr_t p = ignBeg; p < ignEnd; p += 0x14) {
         if (*reinterpret_cast<uint32_t*>(p + 8) == otherId) { out.aiMode = 0; return; }
     }
 
-    uintptr_t selfObj = *reinterpret_cast<uintptr_t*>(ai + 0x08);
     // If both are air/hover, 0x76CCC0 can adjust speed -> must run original 0x007B78D0 on Main Thread!
-    if (canObjAirHover(selfObj) && canObjAirHover(otherObj)) {
+    if ((ms.f1 & 0x01u) && (mo.f1 & 0x01u)) {
         g_aiMode1Reasons[0].fetch_add(1, std::memory_order_relaxed);
         out.aiMode = 1; return;
     }
@@ -802,63 +1217,40 @@ inline void evalAIOnCollideParallel(uintptr_t mod, uintptr_t otherObj, uint32_t 
     auto* colEnd = *reinterpret_cast<const uint32_t**>(ai + 0x518);
     if (colBeg < colEnd && sse2ContainsU32(colBeg, colEnd, otherId)) { out.aiMode = 0; return; }
 
-    uintptr_t otherAI = *reinterpret_cast<uintptr_t*>(otherObj + 0x374);
+    uintptr_t otherAI = mo.ai;
     if (!otherAI) { out.aiMode = 0; return; }
 
+    uintptr_t selfObj  = ms.obj;
+    uintptr_t otherObj = mo.obj;
+
     // Template checks (0x7B7951..0x7B79A1)
-    uintptr_t selfTmpl  = *reinterpret_cast<uintptr_t*>(selfObj + 0x04);
-    uintptr_t otherTmpl = *reinterpret_cast<uintptr_t*>(otherObj + 0x04);
-    uint32_t selfCC  = *reinterpret_cast<uint32_t*>(selfTmpl + 0xCC);
-    uint32_t otherCC = *reinterpret_cast<uint32_t*>(otherTmpl + 0xCC);
     uint32_t rel = 0xFFFFFFFFu;
-    if (((selfCC >> 10) & 1u) && ((otherCC >> 10) & 1u)) {
+    if (((ms.tmplCC >> 10) & 1u) && ((mo.tmplCC >> 10) & 1u)) {
         rel = reinterpret_cast<FnU32Ptr>(ra3::FN_Obj_GetRelationship)(
             reinterpret_cast<void*>(selfObj), reinterpret_cast<void*>(otherObj));
         if (rel != 0) { out.aiMode = 0; return; }
     }
-    if (((selfCC >> 27) & 1u) && (((*reinterpret_cast<uint32_t*>(otherTmpl + 0xC0)) >> 10) & 1u)) {
+    if (((ms.tmplCC >> 27) & 1u) && ((mo.tmplC0 >> 10) & 1u)) {
         out.aiMode = 0; return;
     }
 
     // Status bit 5 (garrison/capture) -> must run full 0x007B78D0 on Main Thread
-    if ((*reinterpret_cast<uint32_t*>(selfObj + 0x26C) & 0x20u) != 0) {
+    if (ms.f2 & 0x04u) {
         g_aiMode1Reasons[1].fetch_add(1, std::memory_order_relaxed);
         out.aiMode = 1; return;
     }
 
     // Monotonic early exits directly from handleCollisionWithUnit (0x00786232 & 0x00786243)!
-    if (((*reinterpret_cast<uint32_t*>(selfTmpl + 0xD4)) >> 12) & 1u) { out.aiMode = 0; return; }
-    if (*reinterpret_cast<uint8_t*>(ai + 0x1A9) != 0) { out.aiMode = 0; return; }
+    if (ms.f1 & 0x04u) { out.aiMode = 0; return; }
 
     // Fast guard for transports (+0x3EC != 0) -> Main Thread
-    if (*reinterpret_cast<uint32_t*>(selfObj + 0x3EC) != 0 ||
-        *reinterpret_cast<uint32_t*>(otherObj + 0x3EC) != 0) {
+    if ((ms.f2 & 0x02u) || (mo.f2 & 0x02u)) {
         g_aiMode1Reasons[2].fetch_add(1, std::memory_order_relaxed);
         out.aiMode = 1; return;
     }
 
-    // --- Hoisted ultra-cheap lock-free 0x00796AA0 checks BEFORE 0x716660 / 0x6FDB00! ---
-    // (100% equivalent when !bothAirHover && !status5: if any rejects, 0x796AA0 returns discarded bool with ZERO writes!)
-    uintptr_t loco = *reinterpret_cast<uintptr_t*>(ai + 0x21C);
-    if (loco && (((*reinterpret_cast<uint32_t*>(loco + 0x40)) >> 7) & 1u)) { out.aiMode = 3; return; }
-
-    uint8_t selfMov = reinterpret_cast<FnBoolU8>(ra3::FN_AI_IsMoving)(reinterpret_cast<void*>(ai), 0);
-    if (!selfMov) { out.aiMode = 3; return; }
-
-    uintptr_t vtSelfAI  = *reinterpret_cast<uintptr_t*>(ai);
-    uintptr_t vtOtherAI = *reinterpret_cast<uintptr_t*>(otherAI);
-    if (!reinterpret_cast<FnBoolThiscall>(*reinterpret_cast<uintptr_t*>(vtSelfAI + 0x274))(reinterpret_cast<void*>(ai))) { out.aiMode = 3; return; }
-    if (!reinterpret_cast<FnBoolThiscall>(*reinterpret_cast<uintptr_t*>(vtOtherAI + 0x274))(reinterpret_cast<void*>(otherAI))) { out.aiMode = 3; return; }
-
-    if (((*reinterpret_cast<uint32_t*>(selfTmpl + 0xC0)) >> 10) & 1u) {
-        uintptr_t sm = *reinterpret_cast<uintptr_t*>(ai + 0x3C);
-        uintptr_t st = sm ? *reinterpret_cast<uintptr_t*>(sm + 4) : 0;
-        uint32_t stId = st ? *reinterpret_cast<uint32_t*>(st + 4) : 0xF423Fu;
-        if (stId == 0x12u) { out.aiMode = 3; return; }
-    }
-
-    if (reinterpret_cast<FnBoolThiscall>(ra3::FN_AI_Sub6EF8A0)(reinterpret_cast<void*>(ai))) { out.aiMode = 3; return; }
-    if (reinterpret_cast<FnBoolThiscall>(ra3::FN_AI_Sub6EF8A0)(reinterpret_cast<void*>(otherAI))) { out.aiMode = 3; return; }
+    // Ultra-fast 1-instruction precomputed reject: replaces loco+0x40, IsMoving, 2x v274, stId==0x12, 2x 6EF8A0!
+    if ((ms.f1 & 0x08u) || (mo.f1 & 0x10u)) { out.aiMode = 3; return; }
 
     if (rel == 0xFFFFFFFFu) {
         rel = reinterpret_cast<FnU32Ptr>(ra3::FN_Obj_GetRelationship)(
@@ -869,76 +1261,61 @@ inline void evalAIOnCollideParallel(uintptr_t mod, uintptr_t otherObj, uint32_t 
         out.aiMode = 3; return;
     }
 
-    if (((selfCC >> 10) & 1u) && rel == 2u) {
+    if (((ms.tmplCC >> 10) & 1u) && rel == 2u) {
         if (*reinterpret_cast<uint32_t*>(selfObj + 0x454) != 1u) { out.aiMode = 3; return; }
         g_aiMode1Reasons[3].fetch_add(1, std::memory_order_relaxed);
         out.aiMode = 1; return;
     }
 
     // 0x7B7B32..0x7B7B9E: obj+0x8C bit 6 ignore-list check
-    if (((*reinterpret_cast<uint32_t*>(selfObj + 0x8C)) >> 6) & 1u) {
-        uint32_t selfId = *reinterpret_cast<uint32_t*>(selfObj + 0xDC);
+    if (ms.f2 & 0x08u) {
         auto* b = *reinterpret_cast<const uint32_t**>(otherObj + 0x4B8);
         auto* e = *reinterpret_cast<const uint32_t**>(otherObj + 0x4BC);
-        if (b < e && sse2ContainsU32(b, e, selfId)) { out.aiMode = 3; return; }
-    } else if (((*reinterpret_cast<uint32_t*>(otherObj + 0x8C)) >> 6) & 1u) {
+        if (b < e && sse2ContainsU32(b, e, ms.objId)) { out.aiMode = 3; return; }
+    } else if (mo.f2 & 0x08u) {
         auto* b = *reinterpret_cast<const uint32_t**>(selfObj + 0x4B8);
         auto* e = *reinterpret_cast<const uint32_t**>(selfObj + 0x4BC);
         if (b < e && sse2ContainsU32(b, e, otherId)) { out.aiMode = 3; return; }
     }
 
-    // 0x796B8E..0x796BCC: goal-object match check (0x68A450 is pure leaf float distance!)
-    void* otherGoal = reinterpret_cast<FnPtrThiscall0>(*reinterpret_cast<uintptr_t*>(vtOtherAI + 0x24C))(reinterpret_cast<void*>(otherAI));
-    if (otherGoal == reinterpret_cast<void*>(selfObj)) { out.aiMode = 3; return; }
-    void* selfGoal = nullptr;
-    bool gotSelfGoal = false;
-    if (otherGoal != nullptr) {
-        selfGoal = reinterpret_cast<FnPtrThiscall0>(*reinterpret_cast<uintptr_t*>(vtSelfAI + 0x24C))(reinterpret_cast<void*>(ai));
-        gotSelfGoal = true;
-        if (otherGoal == selfGoal) {
-            float d2 = reinterpret_cast<FnFloatPtr1>(0x0068A450u)(reinterpret_cast<void*>(selfObj), otherGoal);
-            float thresh = *reinterpret_cast<const float*>(0x00BE6708u);
-            if (thresh > d2) { out.aiMode = 3; return; }
-        }
+    // 0x796B8E..0x796BCC: goal-object match check using precomputed goalObj (ZERO virtual calls!)
+    if (mo.goalObj == reinterpret_cast<void*>(selfObj)) { out.aiMode = 3; return; }
+    if (mo.goalObj != nullptr && mo.goalObj == ms.goalObj) {
+        float d2 = reinterpret_cast<FnFloatPtr1>(0x0068A450u)(reinterpret_cast<void*>(selfObj), mo.goalObj);
+        float thresh = *reinterpret_cast<const float*>(0x00BE6708u);
+        if (thresh > d2) { out.aiMode = 3; return; }
     }
 
-    // 0x796D15: findBlockingAhead(ai, otherObj) — pure read-only, ZERO locks! Run BEFORE 0x716660/0x6FDB00!
+    // 0x796D15: findBlockingAhead(ai, otherObj) — pure read-only, ZERO locks!
     uint32_t blockType = reinterpret_cast<FnU32Ptr1>(ra3::FN_AI_FindBlockingAhead)(
         reinterpret_cast<void*>(ai), reinterpret_cast<void*>(otherObj));
     if (blockType == 0) { out.aiMode = 3; return; }
 
-    // 0x7B79F0..0x7B7A63: contain-module checks (0x6FDB00 is 100% pure read-only, ZERO locks!)
-    if (*reinterpret_cast<uintptr_t*>(otherObj + 0x328) != 0 ||
-        *reinterpret_cast<uintptr_t*>(otherObj + 0x32C) != *reinterpret_cast<uintptr_t*>(otherObj + 0x330)) {
+    // 0x7B79F0..0x7B7A63: contain-module checks
+    if (mo.f2 & 0x01u) {
         void* cm1 = reinterpret_cast<FnFindContain>(ra3::FN_Obj_FindContain)(
             reinterpret_cast<void*>(otherObj), reinterpret_cast<void*>(selfObj), 1u);
         if (cm1) {
             uintptr_t vtCM = *reinterpret_cast<uintptr_t*>(cm1);
             if (reinterpret_cast<FnCanContain>(*reinterpret_cast<uintptr_t*>(vtCM + 0x94))(
                     cm1, reinterpret_cast<void*>(selfObj), 1u, 0u)) {
-                if (!gotSelfGoal) {
-                    selfGoal = reinterpret_cast<FnPtrThiscall0>(*reinterpret_cast<uintptr_t*>(vtSelfAI + 0x24C))(reinterpret_cast<void*>(ai));
-                    gotSelfGoal = true;
-                }
-                if (selfGoal == reinterpret_cast<void*>(otherObj)) { out.aiMode = 3; return; }
+                if (ms.goalObj == reinterpret_cast<void*>(otherObj)) { out.aiMode = 3; return; }
             }
         }
     }
-    if (*reinterpret_cast<uintptr_t*>(selfObj + 0x328) != 0 ||
-        *reinterpret_cast<uintptr_t*>(selfObj + 0x32C) != *reinterpret_cast<uintptr_t*>(selfObj + 0x330)) {
+    if (ms.f2 & 0x01u) {
         void* cm2 = reinterpret_cast<FnFindContain>(ra3::FN_Obj_FindContain)(
             reinterpret_cast<void*>(selfObj), reinterpret_cast<void*>(otherObj), 1u);
         if (cm2) {
             uintptr_t vtCM = *reinterpret_cast<uintptr_t*>(cm2);
             if (reinterpret_cast<FnCanContain>(*reinterpret_cast<uintptr_t*>(vtCM + 0x94))(
                     cm2, reinterpret_cast<void*>(otherObj), 1u, 0u)) {
-                if (otherGoal == reinterpret_cast<void*>(selfObj)) { out.aiMode = 3; return; }
+                if (mo.goalObj == reinterpret_cast<void*>(selfObj)) { out.aiMode = 3; return; }
             }
         }
     }
 
-    // 0x7B79A8..0x7B79EA: lock-free pre-check for 0x716660(selfObj)==otherObj & 0x716660(otherObj)==selfObj!
-    // Avoids hammering global 0xCD8D80 lock on 5 cores: only calls 0x716660 if target holder actually exists & could match!
+    // 0x7B79A8..0x7B79EA: lock-free pre-check for 0x716660(selfObj)==otherObj & 0x716660(otherObj)==selfObj
     auto mightTargetMatch = [](uintptr_t obj, uintptr_t aiPtr, uint32_t targetId) -> bool {
         if ((*reinterpret_cast<uint8_t*>(obj + 0x471) & 1u) != 0) return false;
         uintptr_t h1 = *reinterpret_cast<uintptr_t*>(aiPtr + 0x484);
@@ -969,36 +1346,22 @@ inline void evalAIOnCollideParallel(uintptr_t mod, uintptr_t otherObj, uint32_t 
         void* c1 = reinterpret_cast<FnPtrThiscall0>(ra3::FN_Obj_GetContainerA)(reinterpret_cast<void*>(selfObj));
         if (c1 == reinterpret_cast<void*>(otherObj)) { out.aiMode = 3; return; }
     }
-    uint32_t selfId = *reinterpret_cast<uint32_t*>(selfObj + 0xDC);
-    if (mightTargetMatch(otherObj, otherAI, selfId)) {
+    if (mightTargetMatch(otherObj, otherAI, ms.objId)) {
         void* c2 = reinterpret_cast<FnPtrThiscall0>(ra3::FN_Obj_GetContainerA)(reinterpret_cast<void*>(otherObj));
         if (c2 == reinterpret_cast<void*>(selfObj)) { out.aiMode = 3; return; }
     }
 
-    uint8_t otherMov = reinterpret_cast<FnBoolU8>(ra3::FN_AI_IsMoving)(reinterpret_cast<void*>(otherAI), 0);
+    uint8_t otherMov = (mo.f1 & 0x20u) ? 1u : 0u;
+    uint32_t selfPrio  = ms.selfPrio;
+    uint32_t otherPrio = mo.selfPrio;
 
-    // Compute exact priorities for direct 0x00786210 call!
-    uint32_t selfPrio  = *reinterpret_cast<uint32_t*>(*reinterpret_cast<uintptr_t*>(selfTmpl + 0x14) + 0x12C);
-    if (((*reinterpret_cast<uint32_t*>(selfObj + 0x90)) >> 21) & 1u) selfPrio += 100u;
-    uint32_t otherPrio = *reinterpret_cast<uint32_t*>(*reinterpret_cast<uintptr_t*>(otherTmpl + 0x14) + 0x12C);
-    if (((*reinterpret_cast<uint32_t*>(otherObj + 0x90)) >> 21) & 1u) otherPrio += 100u;
+    bool vehVsInf = (blockType != 1u) && (((mo.tmplC0 >> 10) & 1u) != 0) && (((ms.tmplC0 >> 10) & 1u) == 0);
+    bool onCooldown = (ms.f1 & 0x40u) != 0;
 
-    bool vehVsInf = (blockType != 1u) &&
-                    (((*reinterpret_cast<uint32_t*>(otherTmpl + 0xC0)) >> 10) & 1u) &&
-                    !(((*reinterpret_cast<uint32_t*>(selfTmpl + 0xC0)) >> 10) & 1u);
-    uint32_t elapsed = curFrame - *reinterpret_cast<uint32_t*>(ai + 0x1A0);
-    bool onCooldown = (elapsed < repathWaitFrames);
-
-    // Hoist 100% pure read-only early-exits from handleCollisionWithUnit (0x00786210) onto 5 cores!
-    // Check 0x786250: only safe to skip if [ai+0x190] <= 2*sub_6D8E40(selfObj)+1 (so 0x786265 timeout won't trigger).
-    uint32_t waitLim = reinterpret_cast<FnU32_0>(0x006D8E40u)(reinterpret_cast<void*>(selfObj));
-    waitLim = waitLim * 2u + 1u;
-    if (*reinterpret_cast<uint32_t*>(ai + 0x190) <= waitLim && !vehVsInf) {
+    if ((ms.f1 & 0x80u) && !vehVsInf) {
         if (blockType > 6u) {
             out.aiMode = 3; return;
         }
-        // Audited Proof #5: when onCooldown && rel == 2 (ally/same team), 0x76F200 returns 5 and
-        // 0x73B0A0(ai, other, 5) does NOTHING (zero writes except unread [ai+0x470])!
         if (onCooldown && rel == 2u) {
             if (blockType == 1u || blockType == 2u || blockType == 5u) {
                 out.aiMode = 3; return;
@@ -1019,8 +1382,6 @@ inline void evalAIOnCollideParallel(uintptr_t mod, uintptr_t otherObj, uint32_t 
                     reinterpret_cast<void*>(ai), otherId)) {
                 out.aiMode = 3; return;
             }
-            // In case 6, if selfPrio > otherPrio || (selfPrio == otherPrio && !0x6EF7A0),
-            // 0x78644A/0x78645E jumps to case 5 (0x7864D0) regardless of otherAI->waitCount!
             if (onCooldown && rel == 2u) {
                 bool goesToCase5 = (selfPrio > otherPrio) ||
                     (selfPrio == otherPrio &&
@@ -1035,108 +1396,74 @@ inline void evalAIOnCollideParallel(uintptr_t mod, uintptr_t otherObj, uint32_t 
 
     out.aiMode    = 2;
     out.blockType = static_cast<uint8_t>(blockType);
-    out.dirFlags  = (otherMov ? 1u : 0u) | ((rel == 2u) ? 2u : 0u) | (onCooldown ? 4u : 0u) | (vehVsInf ? 8u : 0u);
+    uint8_t dFlags = (otherMov ? 1u : 0u) | ((rel == 2u) ? 2u : 0u) | (onCooldown ? 4u : 0u) | (vehVsInf ? 8u : 0u);
+    if (blockType == 4u && !vehVsInf && (ms.f1 & 0x80u)) {
+        if (*reinterpret_cast<uintptr_t*>(ai + 0x21C) != 0 &&
+            *reinterpret_cast<uintptr_t*>(otherAI + 0x21C) != 0) {
+            dFlags |= 0x10u; // bit4 = b4FastCapValid!
+        }
+    }
+    out.dirFlags  = dFlags;
     out.selfPrio  = selfPrio;
     out.otherPrio = otherPrio;
 }
 
-inline bool prefilterCrushCollide(uintptr_t mod, uintptr_t otherObj) {
-    if ((*reinterpret_cast<uint8_t*>(otherObj + 0x471) & 1u) != 0) return false;
-    uintptr_t otherTmpl = *reinterpret_cast<uintptr_t*>(otherObj + 0x04);
-    if (((*reinterpret_cast<uint32_t*>(otherTmpl + 0xCC) >> 10) & 1u) != 0) return false;
-    uintptr_t selfObj = *reinterpret_cast<uintptr_t*>(mod - 0x08);
-    if ((*reinterpret_cast<uint8_t*>(selfObj + 0x9A) & 1u) != 0) return false;
-    if ((*reinterpret_cast<uint8_t*>(selfObj + 0x471) & 1u) != 0) return false;
-    uintptr_t body = *reinterpret_cast<uintptr_t*>(selfObj + 0x378);
-    if (body && *reinterpret_cast<uint8_t*>(body + 0xE0) != 0) return false;
-    uint32_t otherId = *reinterpret_cast<uint32_t*>(otherObj + 0xDC);
+// Phase 4A + 4B: Meta-accelerated CrushCollide pre-filter (fixes FrontCrushOnly=1 friendly leak -> kills 367k OthRan!)
+inline bool prefilterCrushCollideMeta(const ObjCollMeta& ms, const ObjCollMeta& mo) {
+    if ((mo.f2 & 0x20u) || (ms.f2 & 0x40u)) return false; // 1-cycle skip for 95% of pairs!
+    if (mo.crusherLv < ms.crushableLv) return false;
+
+    uintptr_t mod = ms.crushMod;
     auto* beg = *reinterpret_cast<const uint32_t**>(mod + 0x24);
     auto* end = *reinterpret_cast<const uint32_t**>(mod + 0x28);
-    if (beg < end && sse2ContainsU32(beg, end, otherId)) return false;
-    int8_t crusherLv   = reinterpret_cast<FnI8Thiscall>(ra3::FN_Obj_GetCrusherLevel)(reinterpret_cast<void*>(otherObj));
-    int8_t crushableLv = reinterpret_cast<FnI8Thiscall>(ra3::FN_Obj_GetCrushableLevel)(reinterpret_cast<void*>(selfObj));
-    if (crusherLv < crushableLv) return false;
-    if (crusherLv == crushableLv &&
-        !reinterpret_cast<uint8_t(__thiscall*)(void*, void*)>(0x006FB430u)(reinterpret_cast<void*>(otherObj), reinterpret_cast<void*>(selfObj))) {
+    if (beg < end && sse2ContainsU32(beg, end, mo.objId)) return false;
+
+    if (mo.crusherLv == ms.crushableLv &&
+        !reinterpret_cast<uint8_t(__thiscall*)(void*, void*)>(0x006FB430u)(
+            reinterpret_cast<void*>(mo.obj), reinterpret_cast<void*>(ms.obj))) {
         return false;
     }
-    if (!reinterpret_cast<FnPtrThiscall0>(0x006DD170u)(reinterpret_cast<void*>(otherObj))) return false;
-    // 0x7A35FD: selfObj+0x8C bit 6
-    if (((*reinterpret_cast<uint32_t*>(selfObj + 0x8C)) >> 6) & 1u) return false;
-    // 0x7A360F..0x7A3644: speed check (sub_6DDA50) when not auto-crush template / status
-    if (*reinterpret_cast<uint8_t*>(otherTmpl + 0x311) == 0 &&
-        (((*reinterpret_cast<uint32_t*>(otherObj + 0x98)) >> 27) & 1u) == 0) {
-        if (((*reinterpret_cast<uint32_t*>(otherObj + 0x84)) >> 19) & 1u) return false;
-        uintptr_t otherAI = *reinterpret_cast<uintptr_t*>(otherObj + 0x374);
-        if (!otherAI) return false;
-        uintptr_t loco = *reinterpret_cast<uintptr_t*>(otherAI + 0x21C);
-        if (!loco) return false;
-        float spd = *reinterpret_cast<const float*>(loco + 0x38);
-        if (spd <= *reinterpret_cast<const float*>(0x00BE8B30u) ||
-            spd <= *reinterpret_cast<const float*>(0x00BE6670u)) {
-            return false;
-        }
-    }
-    // 0x7A364A..0x7A37B4: friendly-unit no-crush fast filter (eliminates 400k+ friendly tank-vs-infantry ramp calls!)
+
+    // 0x7A3720..0x7A37B4: Friendly-unit no-crush filter — reached for BOTH FrontCrushOnly==0 AND FrontCrushOnly==1!
+    // (0x7A3657..0x7A371A is pure read-only dot-product math that either early-returns or falls through to 0x7A3720!)
     uintptr_t modData = *reinterpret_cast<uintptr_t*>(mod - 0x0C);
-    if (modData && *reinterpret_cast<uint8_t*>(modData + 0x10) == 0) {
-        uintptr_t selfTmpl = *reinterpret_cast<uintptr_t*>(selfObj + 0x04);
-        if ((*reinterpret_cast<uint8_t*>(selfTmpl + 0xC0) & 1u) == 0 &&
-            (*reinterpret_cast<uint32_t*>(otherObj + 0x84) & ((1u << 28) | (1u << 22))) == 0 &&
-            (((*reinterpret_cast<uint32_t*>(otherObj + 0xB0)) >> 21) & 1u) == 0 &&
-            (((*reinterpret_cast<uint32_t*>(selfTmpl + 0xDC)) >> 7) & 1u) == 0 &&
-            *reinterpret_cast<uint8_t*>(otherTmpl + 0x310) == 0 &&
-            *reinterpret_cast<uint8_t*>(modData + 0x12) == 0) {
-            uint32_t rel = reinterpret_cast<FnU32Ptr>(ra3::FN_Obj_GetRelationship)(
-                reinterpret_cast<void*>(otherObj), reinterpret_cast<void*>(selfObj));
-            if (rel != 0 &&
-                (((*reinterpret_cast<uint32_t*>(selfTmpl + 0xE0)) >> 15) & 1u) == 0 &&
-                ((*reinterpret_cast<uint32_t*>(selfObj + 0x26C)) & 0x20u) == 0) {
-                return false;
-            }
+    if (modData &&
+        (ms.tmplC0 & 1u) == 0 &&
+        (*reinterpret_cast<uint32_t*>(mo.obj + 0x84) & ((1u << 28) | (1u << 22))) == 0 &&
+        (((*reinterpret_cast<uint32_t*>(mo.obj + 0xB0)) >> 21) & 1u) == 0 &&
+        (((*reinterpret_cast<uint32_t*>(ms.tmpl + 0xDC)) >> 7) & 1u) == 0 &&
+        *reinterpret_cast<uint8_t*>(mo.tmpl + 0x310) == 0 &&
+        *reinterpret_cast<uint8_t*>(modData + 0x12) == 0) {
+        uint32_t rel = reinterpret_cast<FnU32Ptr>(ra3::FN_Obj_GetRelationship)(
+            reinterpret_cast<void*>(mo.obj), reinterpret_cast<void*>(ms.obj));
+        if (rel != 0 &&
+            (((*reinterpret_cast<uint32_t*>(ms.tmpl + 0xE0)) >> 15) & 1u) == 0 &&
+            (((ms.f2 & 0x04u) == 0) || (((*reinterpret_cast<uint32_t*>(ms.tmpl + 0xD8)) >> 12) & 1u) == 0)) {
+            return false;
         }
     }
     return true;
 }
 
-inline void evalDirParallel(uintptr_t selfColl, uintptr_t otherObj, uint32_t curFrame, uint32_t repathWaitFrames,
-                            CollDirRes& out, uint32_t& outAiSkip, uint32_t& outCrushSkip) {
+inline void evalDirMeta(const ObjCollMeta& ms, const ObjCollMeta& mo,
+                        CollDirRes& out, uint32_t& outAiSkip, uint32_t& outCrushSkip) {
     out.aiMode = 0;
     out.otherMods = 0;
-    uint32_t otherFlags = *reinterpret_cast<uint32_t*>(otherObj + 0x80);
-    if (((otherFlags >> 4) & 1u) != 0) return;
-    uint32_t selfFlags = *reinterpret_cast<uint32_t*>(selfColl + 0x0C);
-    if (((selfFlags >> 4) & 1u) != 0) return;
+    if ((mo.f2 & 0x10u) || (ms.f2 & 0x10u)) return;
 
-    uintptr_t beg = *reinterpret_cast<uintptr_t*>(selfColl + 0x2A0);
-    uintptr_t end = *reinterpret_cast<uintptr_t*>(selfColl + 0x2A4);
-    if (end <= beg) return;
-
-    auto** mods = reinterpret_cast<uintptr_t**>(beg);
-    size_t count = (end - beg) >> 2;
-    for (size_t i = 0; i < count; ++i) {
-        uintptr_t mod = reinterpret_cast<uintptr_t>(mods[i]);
-        uintptr_t vt  = *reinterpret_cast<uintptr_t*>(mod);
-        uintptr_t fn  = *reinterpret_cast<uintptr_t*>(vt);
-        if (fn == ra3::FN_AIUpdate_OnCollide) {
-            evalAIOnCollideParallel(mod, otherObj, curFrame, repathWaitFrames, out);
-            if (out.aiMode == 0) outAiSkip++;
-        } else if (fn == ra3::FN_CrushCollide_OnCollide) {
-            if (prefilterCrushCollide(mod, otherObj)) {
-                out.otherMods |= 0x01u; // bit 0 = CrushCollide passed
-            } else {
-                outCrushSkip++;
-            }
-        } else if (fn == 0x007C8940u) {
-            // Audited CollideMod_7C8940: returns immediately with ZERO writes when byte[mod+0x1C] == 0!
-            if (*reinterpret_cast<uint8_t*>(mod + 0x1Cu) != 0) {
-                out.otherMods |= 0x02u;
-            } else {
-                outCrushSkip++;
-            }
+    if (ms.aiMod) {
+        evalAIOnCollideMeta(ms, mo, out);
+        if (out.aiMode == 0) outAiSkip++;
+    }
+    if (ms.crushMod) {
+        if (prefilterCrushCollideMeta(ms, mo)) {
+            out.otherMods |= 0x01u;
         } else {
-            out.otherMods |= 0x02u; // bit 1 = other non-Crush collide module
+            outCrushSkip++;
         }
+    }
+    if (ms.f2 & 0x80u) {
+        out.otherMods |= 0x02u;
     }
 }
 
@@ -1153,18 +1480,16 @@ void parallelCollStage3Chunk(uint32_t chunkIdx, void* ctxPtr) {
 
     for (uint32_t i = start; i < end; ++i) {
         CollJob& j = ctx->jobs[i];
-        uintptr_t vtA = *reinterpret_cast<uintptr_t*>(j.collA);
-        uintptr_t vtB = *reinterpret_cast<uintptr_t*>(j.collB);
-        if (vtA != ra3::VT_Object_Collider || vtB != ra3::VT_Object_Collider) {
+        if (j.metaA == 0xFFFFu || j.metaB == 0xFFFFu) {
             j.flags = 0x80u;
             continue;
         }
 
-        uintptr_t objA = j.collA - 0x74;
-        uintptr_t objB = j.collB - 0x74;
+        const ObjCollMeta& mA = ctx->metas[j.metaA];
+        const ObjCollMeta& mB = ctx->metas[j.metaB];
         uint32_t st = j.initState;
         if (st == 0) {
-            uint8_t hit = fnIsOverlap(reinterpret_cast<void*>(objA), reinterpret_cast<void*>(objB), 2);
+            uint8_t hit = fnIsOverlap(reinterpret_cast<void*>(mA.obj), reinterpret_cast<void*>(mB.obj), 2);
             st = hit ? 1u : 2u;
             *reinterpret_cast<uint32_t*>(j.pairNode + 0x10) = st;
         }
@@ -1174,8 +1499,8 @@ void parallelCollStage3Chunk(uint32_t chunkIdx, void* ctxPtr) {
         }
 
         j.flags = 0x01u;
-        evalDirParallel(j.collA, objB, ctx->curFrame, ctx->repathWaitFrames, j.dirA, localAiSkip, localCrushSkip);
-        evalDirParallel(j.collB, objA, ctx->curFrame, ctx->repathWaitFrames, j.dirB, localAiSkip, localCrushSkip);
+        evalDirMeta(mA, mB, j.dirA, localAiSkip, localCrushSkip);
+        evalDirMeta(mB, mA, j.dirB, localAiSkip, localCrushSkip);
     }
 
     if (localAiSkip) g_aiCollFilteredOut.fetch_add(localAiSkip, std::memory_order_relaxed);
@@ -1269,16 +1594,34 @@ uint32_t __fastcall Hook_Player_ShroudShare(void* self, void*) {
 // If all 32 bytes are 0, 0x842D90 does nothing and returns immediately!
 uint32_t __fastcall Hook_Team_Update(void* team, void*) {
     auto* base = reinterpret_cast<const uint8_t*>(team);
-    if (base[ra3::OFF_Team_HasScriptConds] == 0) {
-        g_teamFastSkipped++;
-        return 0;
+    bool fastSkip = (base[ra3::OFF_Team_HasScriptConds] == 0);
+    if (!fastSkip) {
+        __m128i v0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(base + ra3::OFF_Team_CondActiveFlags));
+        __m128i v1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(base + ra3::OFF_Team_CondActiveFlags + 16));
+        __m128i any = _mm_or_si128(v0, v1);
+        __m128i z = _mm_setzero_si128();
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(any, z)) == 0xFFFF) {
+            fastSkip = true;
+        }
     }
-    __m128i v0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(base + ra3::OFF_Team_CondActiveFlags));
-    __m128i v1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(base + ra3::OFF_Team_CondActiveFlags + 16));
-    __m128i any = _mm_or_si128(v0, v1);
-    __m128i z = _mm_setzero_si128();
-    if (_mm_movemask_epi8(_mm_cmpeq_epi8(any, z)) == 0xFFFF) {
+    if (fastSkip) {
         g_teamFastSkipped++;
+        if (g_verifyEnabled) {
+            uint8_t snap[0x60];
+            std::memcpy(snap, team, sizeof(snap));
+            uint32_t r = reinterpret_cast<FnU32_0>(ra3::FN_Team_Update)(team);
+            g_verifyChecks++;
+            g_verifyTeamChk++;
+            if (std::memcmp(snap, team, sizeof(snap)) != 0) {
+                g_verifyMismatches++;
+                if (g_logFile && g_verifyMismatchLogs < 32) {
+                    g_verifyMismatchLogs++;
+                    fprintf(g_logFile, "[VERIFY-MISMATCH] Team::update fastSkip modified team=0x%08X (ret=%u)\n",
+                            static_cast<unsigned>(reinterpret_cast<uintptr_t>(team)), r);
+                    fflush(g_logFile);
+                }
+            }
+        }
         return 0;
     }
     g_teamFullRan++;
@@ -1328,9 +1671,35 @@ void __fastcall Hook_AIBuildMgr_Update(void* mgr, void*, void* ai) {
     recordSample(B_AI_BUILD_MGR, qpcNow() - t0);
 }
 
+uint32_t __fastcall Hook_AIStrat_89D720(void* self, void*);
+uint32_t __fastcall Hook_AIStrat_8D0300(void* self, void*, uint32_t a1, uint32_t a2);
+
 void __fastcall Hook_AIStrategyMgr_Update(void* mgr, void*, void* ai) {
     int64_t t0 = qpcNow();
-    g_origAIStrategyMgrUpd(mgr, ai);
+    if (g_xrayEnabled) {
+        uintptr_t base = reinterpret_cast<uintptr_t>(mgr);
+        static const size_t kOffs[3] = {0x20, 0x7C, 0xA4};
+        static const BucketId kBkt[3] = {B_STRAT_SUB0, B_STRAT_SUB1, B_STRAT_SUB2};
+        for (int k = 0; k < 3; ++k) {
+            uintptr_t sub = base + kOffs[k];
+            uintptr_t vt = *reinterpret_cast<uintptr_t*>(sub);
+            g_stratSubVts[k] = vt;
+            if (reinterpret_cast<FnBoolThiscall>(*reinterpret_cast<uintptr_t*>(vt + 0x0C))(reinterpret_cast<void*>(sub)) &&
+                reinterpret_cast<FnBoolThiscall>(*reinterpret_cast<uintptr_t*>(vt + 0x10))(reinterpret_cast<void*>(sub))) {
+                int64_t ts = qpcNow();
+                reinterpret_cast<FnVoidThiscall>(*reinterpret_cast<uintptr_t*>(vt + 0x08))(reinterpret_cast<void*>(sub));
+                reinterpret_cast<FnPtrThiscall>(*reinterpret_cast<uintptr_t*>(vt + 0x18))(reinterpret_cast<void*>(sub), ai);
+                recordSample(kBkt[k], qpcNow() - ts);
+            }
+        }
+        uint32_t r89 = Hook_AIStrat_89D720(reinterpret_cast<void*>(base + 0x1C), nullptr);
+        if (r89 != 0) {
+            uint32_t arg2 = *reinterpret_cast<uint32_t*>(base + 0x08);
+            Hook_AIStrat_8D0300(reinterpret_cast<void*>(base + 0x78), nullptr, r89, arg2);
+        }
+    } else {
+        g_origAIStrategyMgrUpd(mgr, ai);
+    }
     recordSample(B_AI_STRATEGY_MGR, qpcNow() - t0);
 }
 
@@ -1500,6 +1869,21 @@ void __fastcall Hook_AIUpd_70CAC0(void* self, void*) {
                             }
                             node = *reinterpret_cast<uintptr_t*>(node);
                         }
+                        if (g_verifyEnabled) {
+                            g_verifyChecks++;
+                            g_verifySquadChk++;
+                            bool vanOk = (reinterpret_cast<FnBoolThiscall>(0x00805410u)(reinterpret_cast<void*>(objGrp)) != 0) &&
+                                         (reinterpret_cast<FnBoolThiscall>(0x00805460u)(reinterpret_cast<void*>(objGrp)) == 0);
+                            if (vanOk != ok) {
+                                g_verifyMismatches++;
+                                if (g_logFile && g_verifyMismatchLogs < 32) {
+                                    g_verifyMismatchLogs++;
+                                    fprintf(g_logFile, "[VERIFY-MISMATCH] Squad70CAC0 ok=%d vanOk=%d grp=0x%08X\n",
+                                            ok ? 1 : 0, vanOk ? 1 : 0, static_cast<unsigned>(objGrp));
+                                    fflush(g_logFile);
+                                }
+                            }
+                        }
                         if (ok) base[0x0B] = 1;
                         g_squad70CAC0FastHits++;
                         return;
@@ -1535,6 +1919,371 @@ void __fastcall Hook_AIUpd_70CAC0(void* self, void*) {
             }
         }
     }
+}
+
+// AIUpdateInterface::update (0x007D9F10) inner X-Ray hooks (installed ONLY when RA3REVO_XRAY=1)
+void __fastcall Hook_AIU_7560C0(void* self, void*) {
+    uint64_t c0 = rdtscNow();
+    reinterpret_cast<FnVoidThiscall>(0x007560C0u)(self);
+    g_aiuCycles[AIU_7560C0] += rdtscNow() - c0;
+    g_aiuCalls[AIU_7560C0]++;
+}
+void __fastcall Hook_AIU_7558B0(void* self, void*, void* obj) {
+    uint64_t c0 = rdtscNow();
+    reinterpret_cast<FnPtrThiscall>(0x007558B0u)(self, obj);
+    g_aiuCycles[AIU_7558B0] += rdtscNow() - c0;
+    g_aiuCalls[AIU_7558B0]++;
+}
+void __fastcall Hook_AIU_837E90(void* self, void*, uint32_t fBits) {
+    uint64_t c0 = rdtscNow();
+    reinterpret_cast<void(__thiscall*)(void*, uint32_t)>(0x00837E90u)(self, fBits);
+    g_aiuCycles[AIU_837E90] += rdtscNow() - c0;
+    g_aiuCalls[AIU_837E90]++;
+}
+uint32_t __fastcall Hook_AIU_4E8BF0(void* self, void*, uint32_t id) {
+    uint64_t c0 = rdtscNow();
+    uint32_t r = reinterpret_cast<FnU32_1>(0x004E8BF0u)(self, id);
+    g_aiuCycles[AIU_4E8BF0] += rdtscNow() - c0;
+    g_aiuCalls[AIU_4E8BF0]++;
+    return r;
+}
+uint8_t __fastcall Hook_AIU_830320(void* self, void*, void* a1, void* a2) {
+    uint64_t c0 = rdtscNow();
+    uint8_t r = reinterpret_cast<uint8_t(__thiscall*)(void*, void*, void*)>(0x00830320u)(self, a1, a2);
+    g_aiuCycles[AIU_830320] += rdtscNow() - c0;
+    g_aiuCalls[AIU_830320]++;
+    return r;
+}
+uint32_t __fastcall Hook_AIU_7A9870(void* self, void*) {
+    uint64_t c0 = rdtscNow();
+    uint32_t r = reinterpret_cast<FnU32_0>(0x007A9870u)(self);
+    g_aiuCycles[AIU_7A9870] += rdtscNow() - c0;
+    g_aiuCalls[AIU_7A9870]++;
+    return r;
+}
+void __fastcall Hook_AIU_73AEA0(void* self, void*) {
+    uint64_t c0 = rdtscNow();
+    reinterpret_cast<FnVoidThiscall>(0x0073AEA0u)(self);
+    g_aiuCycles[AIU_73AEA0] += rdtscNow() - c0;
+    g_aiuCalls[AIU_73AEA0]++;
+}
+uint32_t __fastcall Hook_AIU_7215B0(void* self, void*) {
+    uint64_t c0 = rdtscNow();
+    uint32_t r = reinterpret_cast<FnU32_0>(0x007215B0u)(self);
+    g_aiuCycles[AIU_7215B0] += rdtscNow() - c0;
+    g_aiuCalls[AIU_7215B0]++;
+    return r;
+}
+uint8_t __cdecl Hook_AIU_69D240(void* obj, void* gp, uint32_t fl) {
+    uint64_t c0 = rdtscNow();
+    uint8_t r = reinterpret_cast<uint8_t(__cdecl*)(void*, void*, uint32_t)>(0x0069D240u)(obj, gp, fl);
+    g_aiuCycles[AIU_69D240] += rdtscNow() - c0;
+    g_aiuCalls[AIU_69D240]++;
+    return r;
+}
+uint8_t __cdecl Hook_XRay_69C160(void* obj, void* ctx) {
+    uint64_t c0 = rdtscNow();
+    uint8_t r = reinterpret_cast<uint8_t(__cdecl*)(void*, void*)>(0x0069C160u)(obj, ctx);
+    g_aiuCycles[AIU_69C160] += rdtscNow() - c0;
+    g_aiuCalls[AIU_69C160]++;
+    return r;
+}
+void __fastcall Hook_S1_8A71E0(void* self, void*) {
+    uint64_t c0 = rdtscNow();
+    reinterpret_cast<FnVoidThiscall>(0x008A71E0u)(self);
+    g_aiuCycles[AIU_S1_8A71E0] += rdtscNow() - c0;
+    g_aiuCalls[AIU_S1_8A71E0]++;
+}
+void __fastcall Hook_S1_8D3D50(void* self, void*) {
+    uint64_t c0 = rdtscNow();
+    reinterpret_cast<FnVoidThiscall>(0x008D3D50u)(self);
+    g_aiuCycles[AIU_S1_8D3D50] += rdtscNow() - c0;
+    g_aiuCalls[AIU_S1_8D3D50]++;
+}
+void __fastcall Hook_S1_8C95A0(void* self, void*) {
+    uint64_t c0 = rdtscNow();
+    uint8_t active14 = *reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(self) + 0x14);
+    uint8_t fl30 = *reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(self) + 0x30);
+    uint8_t fl41 = *reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(self) + 0x41);
+    if (fl30 == 0 && fl41 != 0 && active14 != 0) {
+        uintptr_t vt = *reinterpret_cast<uintptr_t*>(self);
+        g_strat8C9Vfn2C = *reinterpret_cast<uintptr_t*>(vt + 0x2C);
+        uint64_t cv0 = rdtscNow();
+        reinterpret_cast<FnVoidThiscall>(g_strat8C9Vfn2C)(self);
+        g_aiuCycles[AIU_S1_VFN2C] += rdtscNow() - cv0;
+        g_aiuCalls[AIU_S1_VFN2C]++;
+
+        uintptr_t gl = *reinterpret_cast<uintptr_t*>(ra3::PTR_TheGameLogic);
+        uint32_t nextF = *reinterpret_cast<uint32_t*>(reinterpret_cast<uintptr_t>(self) + 0x4C);
+        uint32_t curF  = *reinterpret_cast<uint32_t*>(gl + 0x50);
+        if (nextF <= curF) {
+            uint64_t cr0 = rdtscNow();
+            reinterpret_cast<FnVoidThiscall>(0x008C9290u)(self);
+            g_aiuCycles[AIU_S1_8C9290] += rdtscNow() - cr0;
+            g_aiuCalls[AIU_S1_8C9290]++;
+        }
+    } else {
+        reinterpret_cast<FnVoidThiscall>(0x008C95A0u)(self);
+    }
+    g_aiuCycles[AIU_S1_8C95A0] += rdtscNow() - c0;
+    g_aiuCalls[AIU_S1_8C95A0]++;
+}
+void __fastcall Hook_S1_8D0390(void* self, void*, void* a1) {
+    uint64_t c0 = rdtscNow();
+    reinterpret_cast<FnPtrThiscall>(0x008D0390u)(self, a1);
+    g_aiuCycles[AIU_S1_8D0390] += rdtscNow() - c0;
+    g_aiuCalls[AIU_S1_8D0390]++;
+}
+
+// Phase 4D + 4E: Bit-exact early-exit + per-object dedup + 69C160 short-circuit for 0x0069D240!
+// In 0x0069D240:
+//   0x0069D4C1 calls 0x0069C160(obj, ctx)
+//   0x0069D4FA calls 0x00690680(obj, nullptr, &ctx[0], ctx[2], ctx[3], rPlus, 0, ctx[6])
+//   Returns (69C160 != 0) && (690680 == 0).
+// Running fast early-exit eval690680Fast FIRST short-circuits 85%+ of calls in ~0.5us,
+// completely avoiding 0x0069C160 (1.8us) and avoiding any duplicate scan when passing!
+using Fn690680 = int(__cdecl*)(void*, void*, int*, uint32_t, int, int, uint32_t, uint32_t);
+using Fn69C160 = uint8_t(__cdecl*)(void*, void*);
+using Fn6EF770 = uint32_t(__thiscall*)(void*, uint32_t);
+using Fn68F330 = void(__cdecl*)(float*, void*, int*);
+using Fn777A40 = float(__thiscall*)(void*, void*);
+
+static int eval690680Fast(void* obj, int* goalXY, uint32_t layer, int rMinus, int rPlus, uint32_t ignoreId, bool* outSawBldgId) {
+    if (outSawBldgId) *outSawBldgId = false;
+    uintptr_t pathSys = *reinterpret_cast<uintptr_t*>(ra3::PTR_ThePathfindSystem);
+    uintptr_t grid = pathSys ? *reinterpret_cast<uintptr_t*>(pathSys + 0x28) : 0;
+    if (!grid || *reinterpret_cast<uint8_t*>(grid + 8) == 0) return 0;
+
+    uintptr_t selfObj = reinterpret_cast<uintptr_t>(obj);
+    uintptr_t selfAI  = *reinterpret_cast<uintptr_t*>(selfObj + 0x374);
+    if (!selfAI) return 0;
+
+    uint32_t prioEnemy = reinterpret_cast<Fn6EF770>(0x006EF770u)(reinterpret_cast<void*>(selfAI), 1u);
+    uint32_t prioAlly  = reinterpret_cast<Fn6EF770>(0x006EF770u)(reinterpret_cast<void*>(selfAI), 0u);
+    float cellCenter[3]{};
+    reinterpret_cast<Fn68F330>(0x0068F330u)(cellCenter, obj, goalXY);
+    float selfEta = *reinterpret_cast<const float*>(0x00BE6778u);
+
+    int minX = *reinterpret_cast<int*>(grid + 0x0C);
+    int minY = *reinterpret_cast<int*>(grid + 0x10);
+    int maxX = *reinterpret_cast<int*>(grid + 0x14);
+    int maxY = *reinterpret_cast<int*>(grid + 0x18);
+
+    int x0 = (std::max)(goalXY[0] - rMinus, minX);
+    int x1 = (std::min)(goalXY[0] + rPlus,  maxX + 1);
+    int y0 = (std::max)(goalXY[1] - rMinus, minY);
+    int y1 = (std::min)(goalXY[1] + rPlus,  maxY + 1);
+
+    uintptr_t seenMov[32];  uint32_t nSeenMov  = 0;
+    uintptr_t seenStat[32]; uint32_t nSeenStat = 0;
+    uintptr_t seenGoal[32]; uint32_t nSeenGoal = 0;
+
+    auto inSeen = [](const uintptr_t* arr, uint32_t n, uintptr_t v) -> bool {
+        for (uint32_t i = 0; i < n; ++i) if (arr[i] == v) return true;
+        return false;
+    };
+
+    uintptr_t cols = *reinterpret_cast<uintptr_t*>(grid + 4);
+    bool useBridge = (layer - 2u) <= 0xDu;
+    uintptr_t bridgeGrid = grid + layer * 0x3Cu + 0x14D38u;
+    bool trackBldg = (outSawBldgId != nullptr && ignoreId == 0);
+
+    for (int bx = x0; bx < x1; ++bx) {
+        uintptr_t colBase = *reinterpret_cast<uintptr_t*>(cols + bx * 4);
+        for (int by = y0; by < y1; ++by) {
+            uintptr_t cell = 0;
+            if (useBridge) {
+                cell = reinterpret_cast<uintptr_t(__thiscall*)(void*, int, int)>(0x006886E0u)(
+                    reinterpret_cast<void*>(bridgeGrid), bx, by);
+            }
+            if (!cell) cell = colBase + static_cast<uintptr_t>(by) * 0x30u;
+            if (!cell) continue;
+            uintptr_t info = *reinterpret_cast<uintptr_t*>(cell);
+            if (!info) continue;
+            if (trackBldg && *reinterpret_cast<uint32_t*>(info + 0x20) != 0) {
+                *outSawBldgId = true;
+            }
+
+            // 1) Moving units list (info + 0x0C)
+            for (uintptr_t node = *reinterpret_cast<uintptr_t*>(info + 0x0C); node; node = *reinterpret_cast<uintptr_t*>(node)) {
+                uintptr_t oth = *reinterpret_cast<uintptr_t*>(node + 8);
+                if (oth == selfObj || *reinterpret_cast<uint32_t*>(oth + 0xDC) == ignoreId) continue;
+                if (inSeen(seenMov, nSeenMov, oth)) continue;
+                if (reinterpret_cast<FnPtrThiscall0>(ra3::FN_Obj_GetTransport)(reinterpret_cast<void*>(oth)) == obj) {
+                    if (nSeenMov < 32) seenMov[nSeenMov++] = oth;
+                    continue;
+                }
+                uintptr_t othAI = *reinterpret_cast<uintptr_t*>(oth + 0x374);
+                if (!othAI) {
+                    if (nSeenMov < 32) seenMov[nSeenMov++] = oth;
+                    continue;
+                }
+                uint32_t isEnemy = (reinterpret_cast<FnU32Ptr>(ra3::FN_Obj_GetRelationship)(obj, reinterpret_cast<void*>(oth)) == 0) ? 1u : 0u;
+                uint32_t myPrio  = isEnemy ? prioEnemy : prioAlly;
+                uint32_t othPrio = reinterpret_cast<Fn6EF770>(0x006EF770u)(reinterpret_cast<void*>(othAI), isEnemy);
+                if (myPrio > othPrio ||
+                    (myPrio == othPrio && reinterpret_cast<uint8_t(__thiscall*)(void*, void*)>(0x006EF7A0u)(
+                        reinterpret_cast<void*>(selfAI), reinterpret_cast<void*>(oth)))) {
+                    if (nSeenMov < 32) seenMov[nSeenMov++] = oth;
+                    continue;
+                }
+                if (reinterpret_cast<FnBoolThiscall>(0x006DD350u)(reinterpret_cast<void*>(oth))) return -1;
+                uintptr_t selfLoco = *reinterpret_cast<uintptr_t*>(selfAI + 0x21C);
+                uintptr_t othLoco  = *reinterpret_cast<uintptr_t*>(othAI + 0x21C);
+                if (!selfLoco || !othLoco) return 4;
+                if (selfEta < 0.0f) {
+                    float dx = *reinterpret_cast<const float*>(selfObj + 0x38) - cellCenter[0];
+                    float dy = *reinterpret_cast<const float*>(selfObj + 0x3C) - cellCenter[1];
+                    float dist = std::sqrt(dx * dx + dy * dy);
+                    float spd  = reinterpret_cast<Fn777A40>(0x00777A40u)(reinterpret_cast<void*>(selfLoco), obj);
+                    selfEta = dist / spd;
+                }
+                float odx = *reinterpret_cast<const float*>(oth + 0x38) - cellCenter[0];
+                float ody = *reinterpret_cast<const float*>(oth + 0x3C) - cellCenter[1];
+                float odist = std::sqrt(odx * odx + ody * ody);
+                float ospd  = reinterpret_cast<Fn777A40>(0x00777A40u)(reinterpret_cast<void*>(othLoco), reinterpret_cast<void*>(oth));
+                float othEta = odist / ospd;
+                if (selfEta > othEta) return 2;
+                if (nSeenMov < 32) seenMov[nSeenMov++] = oth;
+            }
+
+            // 2) Stationary units list (info + 0x18)
+            for (uintptr_t node = *reinterpret_cast<uintptr_t*>(info + 0x18); node; node = *reinterpret_cast<uintptr_t*>(node)) {
+                uintptr_t oth = *reinterpret_cast<uintptr_t*>(node + 8);
+                if (oth == selfObj || *reinterpret_cast<uint32_t*>(oth + 0xDC) == ignoreId) continue;
+                if (inSeen(seenStat, nSeenStat, oth)) continue;
+                if (reinterpret_cast<FnPtrThiscall0>(ra3::FN_Obj_GetTransport)(reinterpret_cast<void*>(oth)) == obj) {
+                    if (nSeenStat < 32) seenStat[nSeenStat++] = oth;
+                    continue;
+                }
+                uintptr_t othAI = *reinterpret_cast<uintptr_t*>(oth + 0x374);
+                if (!othAI) {
+                    if (nSeenStat < 32) seenStat[nSeenStat++] = oth;
+                    continue;
+                }
+                uint32_t isEnemy = (reinterpret_cast<FnU32Ptr>(ra3::FN_Obj_GetRelationship)(obj, reinterpret_cast<void*>(oth)) == 0) ? 1u : 0u;
+                uint32_t myPrio  = isEnemy ? prioEnemy : prioAlly;
+                uint32_t othPrio = reinterpret_cast<Fn6EF770>(0x006EF770u)(reinterpret_cast<void*>(othAI), isEnemy);
+                if (myPrio > othPrio ||
+                    (myPrio == othPrio && reinterpret_cast<uint8_t(__thiscall*)(void*, void*)>(0x006EF7A0u)(
+                        reinterpret_cast<void*>(selfAI), reinterpret_cast<void*>(oth)))) {
+                    if (nSeenStat < 32) seenStat[nSeenStat++] = oth;
+                    continue;
+                }
+                return 4;
+            }
+
+            // 3) Goal-claiming units list (info + 0x1C)
+            for (uintptr_t node = *reinterpret_cast<uintptr_t*>(info + 0x1C); node; node = *reinterpret_cast<uintptr_t*>(node)) {
+                uintptr_t oth = *reinterpret_cast<uintptr_t*>(node + 8);
+                if (oth == selfObj) continue;
+                if (inSeen(seenGoal, nSeenGoal, oth)) continue;
+                uintptr_t othAI = *reinterpret_cast<uintptr_t*>(oth + 0x374);
+                if (!othAI) {
+                    if (nSeenGoal < 32) seenGoal[nSeenGoal++] = oth;
+                    continue;
+                }
+                uint32_t isEnemy = (reinterpret_cast<FnU32Ptr>(ra3::FN_Obj_GetRelationship)(obj, reinterpret_cast<void*>(oth)) == 0) ? 1u : 0u;
+                uint32_t myPrio  = isEnemy ? prioEnemy : prioAlly;
+                uint32_t othPrio = reinterpret_cast<Fn6EF770>(0x006EF770u)(reinterpret_cast<void*>(othAI), isEnemy);
+                if (myPrio <= othPrio) return -1;
+                if (nSeenGoal < 32) seenGoal[nSeenGoal++] = oth;
+            }
+        }
+    }
+    return 0;
+}
+
+static uint8_t __cdecl Hook_69C160_ShortCircuit(void* obj, void* ctxPtr) {
+    uint64_t c0 = g_xrayEnabled ? rdtscNow() : 0;
+    g_pass690680Ctx = nullptr;
+    if (!g_multiCoreEnabled.load(std::memory_order_relaxed)) {
+        uint8_t r = reinterpret_cast<Fn69C160>(0x0069C160u)(obj, ctxPtr);
+        if (g_xrayEnabled) { g_aiuCycles[AIU_69C160] += rdtscNow() - c0; g_aiuCalls[AIU_69C160]++; }
+        return r;
+    }
+
+    auto* base = reinterpret_cast<uint8_t*>(ctxPtr);
+    int* goalXY = reinterpret_cast<int*>(base);
+    uint32_t layer  = *reinterpret_cast<uint32_t*>(base + 0x08);
+    int rMinus      = *reinterpret_cast<int*>(base + 0x0C);
+    int rPlus       = rMinus + (base[0x10] ? 1 : 0);
+    uint32_t ignId  = *reinterpret_cast<uint32_t*>(base + 0x18);
+
+    // Note: if ignoreId==0, 0x0069C160 might fill ctx+0x18 from 0x6F0360(ai) (already done by 0x0069D4AC!)
+    // or from 0x699FC0(obj, cell) ONLY if cell->info->buildingId_0x20 != 0.
+    bool sawBldg = false;
+    int occ = eval690680Fast(obj, goalXY, layer, rMinus, rPlus, ignId, &sawBldg);
+    if (occ != 0 && !sawBldg) {
+        g_p69C160ShortCut++;
+        if (g_verifyEnabled) {
+            uint8_t ctxCopy[0x3C];
+            std::memcpy(ctxCopy, ctxPtr, sizeof(ctxCopy));
+            uint8_t vanC = reinterpret_cast<Fn69C160>(0x0069C160u)(obj, ctxCopy);
+            uint32_t vanIgn = *reinterpret_cast<uint32_t*>(ctxCopy + 0x18);
+            bool vanPass = (vanC != 0) &&
+                (reinterpret_cast<Fn690680>(0x00690680u)(obj, nullptr, reinterpret_cast<int*>(ctxCopy), layer, rMinus, rPlus, 0, vanIgn) == 0);
+            g_verifyChecks++;
+            g_verify69C160Chk++;
+            if (vanPass) {
+                g_verifyMismatches++;
+                if (g_logFile && g_verifyMismatchLogs < 32) {
+                    g_verifyMismatchLogs++;
+                    fprintf(g_logFile, "[VERIFY-MISMATCH] 69C160_ShortCircuit occ=%d ign=%u vanIgn=%u obj=0x%08X\n",
+                            occ, ignId, vanIgn, static_cast<unsigned>(reinterpret_cast<uintptr_t>(obj)));
+                    fflush(g_logFile);
+                }
+            }
+        }
+        if (g_xrayEnabled) { g_aiuCycles[AIU_69C160] += rdtscNow() - c0; g_aiuCalls[AIU_69C160]++; }
+        return 0;
+    }
+
+    uint8_t r = reinterpret_cast<Fn69C160>(0x0069C160u)(obj, ctxPtr);
+    if (r != 0 && occ == 0 && *reinterpret_cast<uint32_t*>(base + 0x18) == ignId) {
+        g_pass690680Ctx = ctxPtr;
+        g_pass690680Obj = obj;
+        g_pass690680IgnoreId = ignId;
+    }
+    if (g_xrayEnabled) { g_aiuCycles[AIU_69C160] += rdtscNow() - c0; g_aiuCalls[AIU_69C160]++; }
+    return r;
+}
+
+static int __cdecl Hook_690680_BoolOnly(void* obj, void* skipRect, int* goalXY, uint32_t layer,
+                                        int rMinus, int rPlus, uint32_t flagByte, uint32_t ignoreId) {
+    uint64_t c0 = g_xrayEnabled ? rdtscNow() : 0;
+    if (!g_multiCoreEnabled.load(std::memory_order_relaxed) || skipRect != nullptr || flagByte != 0) {
+        int r = reinterpret_cast<Fn690680>(0x00690680u)(obj, skipRect, goalXY, layer, rMinus, rPlus, flagByte, ignoreId);
+        if (g_xrayEnabled) { g_aiuCycles[AIU_690680] += rdtscNow() - c0; g_aiuCalls[AIU_690680]++; }
+        return r;
+    }
+
+    int result = 0;
+    if (g_pass690680Ctx == reinterpret_cast<void*>(goalXY) && g_pass690680Obj == obj && g_pass690680IgnoreId == ignoreId) {
+        g_pass690680Ctx = nullptr;
+        result = 0;
+    } else {
+        g_pass690680Ctx = nullptr;
+        result = eval690680Fast(obj, goalXY, layer, rMinus, rPlus, ignoreId, nullptr);
+    }
+
+    if (g_verifyEnabled) {
+        int van = reinterpret_cast<Fn690680>(0x00690680u)(obj, skipRect, goalXY, layer, rMinus, rPlus, flagByte, ignoreId);
+        g_verifyChecks++;
+        g_verify690680Chk++;
+        if ((result == 0) != (van == 0)) {
+            g_verifyMismatches++;
+            if (g_logFile && g_verifyMismatchLogs < 32) {
+                g_verifyMismatchLogs++;
+                fprintf(g_logFile, "[VERIFY-MISMATCH] Hook_690680_BoolOnly opt=%d van=%d obj=0x%08X xy=(%d,%d) r=(%d,%d)\n",
+                        result, van, static_cast<unsigned>(reinterpret_cast<uintptr_t>(obj)),
+                        goalXY[0], goalXY[1], rMinus, rPlus);
+                fflush(g_logFile);
+            }
+        }
+    }
+    if (g_xrayEnabled) { g_aiuCycles[AIU_690680] += rdtscNow() - c0; g_aiuCalls[AIU_690680]++; }
+    return result;
 }
 
 uint8_t __fastcall Hook_ObjColl_TestNarrow(void* self, void*, void* otherObj, void* pt, void* norm) {
@@ -1644,7 +2393,7 @@ void flushProfilerReport(int64_t nowQpc, uint64_t nowRdtsc) {
 
     if (g_logFile) {
         fprintf(g_logFile,
-                "\n================ [RA3Revo Phase3 #%u | %.2fs] ================\n"
+                "\n================ [RA3Revo Phase4 #%u | %.2fs] ================\n"
                 "RenderFPS: %5.1f | SimHz: %5.1f (frame=%u, +%u) | UpdMods: %u [%u/%u/%u/%u]\n"
                 "Controls: [F7_PathUnlock=%s] [F8_MultiCore(%uW)=%s] [F9_Core0Aff=%s] | TeamSSE2Skip=%u/%u | SquadGrpOpt=%llu/%llu\n"
                 "%-30s %7s %8s %8s %7s\n",
@@ -1737,6 +2486,55 @@ void flushProfilerReport(int64_t nowQpc, uint64_t nowRdtsc) {
                             m->calls, avgUs, maxUs, (mMs / windowMs) * 100.0);
                 }
             }
+        }
+        if (g_verifyEnabled) {
+            fprintf(g_logFile, "[VERIFY] TotalChecks=%llu | Mismatches=%llu | Benign470=%llu | (AiSkip=%llu, Dir786=%llu, Crush=%llu, Squad=%llu, Team=%llu, Stage1=%llu, P690680=%llu, P69C160=%llu, B4Fast=%llu)\n",
+                    static_cast<unsigned long long>(g_verifyChecks),
+                    static_cast<unsigned long long>(g_verifyMismatches),
+                    static_cast<unsigned long long>(g_verifyBenign470),
+                    static_cast<unsigned long long>(g_verifyAiSkipChk),
+                    static_cast<unsigned long long>(g_verifyDir786Chk),
+                    static_cast<unsigned long long>(g_verifyCrushChk),
+                    static_cast<unsigned long long>(g_verifySquadChk),
+                    static_cast<unsigned long long>(g_verifyTeamChk),
+                    static_cast<unsigned long long>(g_verifyS1Chk),
+                    static_cast<unsigned long long>(g_verify690680Chk),
+                    static_cast<unsigned long long>(g_verify69C160Chk),
+                    static_cast<unsigned long long>(g_verifyB4FastChk));
+        }
+
+        if (g_xrayEnabled && g_rdtscToMs > 0.0) {
+            fprintf(g_logFile, "AIUpd-XRay: ");
+            for (int k = 0; k < AIU_COUNT; ++k) {
+                if (g_aiuCalls[k] == 0) continue;
+                double ms = g_aiuCycles[k] * g_rdtscToMs;
+                double pct = (ms / windowMs) * 100.0;
+                if (pct >= 0.10 || g_aiuCalls[k] > 500) {
+                    fprintf(g_logFile, "%s=%.2f%%(%.1fus/%u) ", kAiuNames[k], pct, (ms * 1000.0) / g_aiuCalls[k], g_aiuCalls[k]);
+                }
+            }
+            fprintf(g_logFile, "\nAIStratSubVts: +20=0x%08X +7C=0x%08X +A4=0x%08X Vfn2C=0x%08X | Dir786B=[1:%llu 2:%llu 3:%llu 4:%llu 5:%llu 6:%llu] B4Inl=%llu | 69CShort=%llu | OthBreak(Crush=%llu NonCrush=%llu HotFn=0x%08X)\n",
+                    static_cast<unsigned>(g_stratSubVts[0]),
+                    static_cast<unsigned>(g_stratSubVts[1]),
+                    static_cast<unsigned>(g_stratSubVts[2]),
+                    static_cast<unsigned>(g_strat8C9Vfn2C),
+                    static_cast<unsigned long long>(g_dir786BlockCnt[1]),
+                    static_cast<unsigned long long>(g_dir786BlockCnt[2]),
+                    static_cast<unsigned long long>(g_dir786BlockCnt[3]),
+                    static_cast<unsigned long long>(g_dir786BlockCnt[4]),
+                    static_cast<unsigned long long>(g_dir786BlockCnt[5]),
+                    static_cast<unsigned long long>(g_dir786BlockCnt[6]),
+                    static_cast<unsigned long long>(g_s3B4InlineRan),
+                    static_cast<unsigned long long>(g_p69C160ShortCut),
+                    static_cast<unsigned long long>(g_s3CrushRan),
+                    static_cast<unsigned long long>(g_s3NonCrushRan),
+                    static_cast<unsigned>(g_s3HotOtherFn));
+            std::memset(g_aiuCycles, 0, sizeof(g_aiuCycles));
+            std::memset(g_aiuCalls, 0, sizeof(g_aiuCalls));
+            g_s3CrushRan = 0;
+            g_s3NonCrushRan = 0;
+            g_s3B4InlineRan = 0;
+            g_p69C160ShortCut = 0;
         }
         fflush(g_logFile);
     }
@@ -1928,6 +2726,12 @@ static uint64_t computeCollPosHashSafe(uintptr_t inner) {
 static bool collectCollJobsSafe(uintptr_t inner, uint32_t* outTotal, uint32_t* outNeedNarrow, uint32_t* outState1, uint32_t* outMaxChain) {
     uint32_t tot = 0, need = 0, s1 = 0, maxCh = 0;
     g_collJobCount = 0;
+    g_objMetaCount = 0;
+    g_objMetaGen++;
+    if (g_objMetaGen == 0) {
+        std::memset(g_objMetaHt, 0, sizeof(g_objMetaHt));
+        g_objMetaGen = 1;
+    }
     bool overflow = false;
     __try {
         auto* buckets = reinterpret_cast<uintptr_t*>(inner + ra3::OFF_CollInner_Buckets);
@@ -1956,6 +2760,14 @@ static bool collectCollJobsSafe(uintptr_t inner, uint32_t* outTotal, uint32_t* o
                                 job.collB = cB;
                                 job.initState = st;
                                 job.flags = 0;
+                                if (*reinterpret_cast<uintptr_t*>(cA) == ra3::VT_Object_Collider &&
+                                    *reinterpret_cast<uintptr_t*>(cB) == ra3::VT_Object_Collider) {
+                                    job.metaA = internObjMeta(cA);
+                                    job.metaB = internObjMeta(cB);
+                                } else {
+                                    job.metaA = 0xFFFFu;
+                                    job.metaB = 0xFFFFu;
+                                }
                             } else {
                                 overflow = true;
                             }
@@ -2027,21 +2839,217 @@ struct ObjCollSnap {
     }
 };
 
+// Live shadow determinism verifier helpers (ONLY called when RA3REVO_VERIFY=1)
+static void verifyAiSkipShadow(const char* tag, uintptr_t mod, uintptr_t selfObj, uintptr_t otherObj, void* pt, void* norm) {
+    uintptr_t ai = mod - 0x28;
+    uintptr_t otherAI = *reinterpret_cast<uintptr_t*>(otherObj + 0x374);
+    uint8_t snapAI[0x540];
+    uint8_t snapSelfPos[0x10], snapSelfFlags[0x40];
+    uint32_t snapSelf26C = *reinterpret_cast<uint32_t*>(selfObj + 0x26C);
+    uint8_t snapOtherAI[0x60]{};
+    std::memcpy(snapAI, reinterpret_cast<const void*>(ai), sizeof(snapAI));
+    std::memcpy(snapSelfPos, reinterpret_cast<const void*>(selfObj + 0x38), sizeof(snapSelfPos));
+    std::memcpy(snapSelfFlags, reinterpret_cast<const void*>(selfObj + 0x80), sizeof(snapSelfFlags));
+    if (otherAI) std::memcpy(snapOtherAI, reinterpret_cast<const void*>(otherAI + 0x150), sizeof(snapOtherAI));
+
+    reinterpret_cast<FnObjOnCollide>(ra3::FN_AIUpdate_OnCollide)(
+        reinterpret_cast<void*>(mod), reinterpret_cast<void*>(otherObj), pt, norm);
+
+    g_verifyChecks++;
+    g_verifyAiSkipChk++;
+
+    // Compare AIUpdateInterface (ignoring unread dead storage [ai+0x470..0x473] when written by cooldown no-op)
+    bool only470 = false;
+    int firstDiffOff = -1;
+    const auto* curAI = reinterpret_cast<const uint8_t*>(ai);
+    for (int off = 0; off < 0x540; ++off) {
+        if (curAI[off] != snapAI[off]) {
+            if (off >= 0x470 && off < 0x474) {
+                only470 = true;
+            } else {
+                firstDiffOff = off;
+                break;
+            }
+        }
+    }
+    bool selfDiff = (std::memcmp(snapSelfPos, reinterpret_cast<const void*>(selfObj + 0x38), sizeof(snapSelfPos)) != 0) ||
+                    (std::memcmp(snapSelfFlags, reinterpret_cast<const void*>(selfObj + 0x80), sizeof(snapSelfFlags)) != 0) ||
+                    (*reinterpret_cast<uint32_t*>(selfObj + 0x26C) != snapSelf26C);
+    bool otherDiff = otherAI && (std::memcmp(snapOtherAI, reinterpret_cast<const void*>(otherAI + 0x150), sizeof(snapOtherAI)) != 0);
+
+    if (firstDiffOff >= 0 || selfDiff || otherDiff) {
+        g_verifyMismatches++;
+        if (g_logFile && g_verifyMismatchLogs < 32) {
+            g_verifyMismatchLogs++;
+            fprintf(g_logFile, "[VERIFY-MISMATCH] AI_Skip(%s) aiOff=0x%X selfDiff=%d otherDiff=%d self=0x%08X other=0x%08X\n",
+                    tag, firstDiffOff, selfDiff ? 1 : 0, otherDiff ? 1 : 0,
+                    static_cast<unsigned>(selfObj), static_cast<unsigned>(otherObj));
+            fflush(g_logFile);
+        }
+    } else if (only470) {
+        g_verifyBenign470++;
+    }
+}
+
+static void verifyCrushOr7C8940SkipShadow(const char* tag, uintptr_t fn, uintptr_t mod, uintptr_t selfObj, uintptr_t otherObj, void* pt, void* norm) {
+    uint8_t snapSelfPos[0x10], snapSelfFlags[0x40], snapOtherFlags[0x40];
+    uint32_t snapSelf26C = *reinterpret_cast<uint32_t*>(selfObj + 0x26C);
+    uint8_t snapSelf471  = *reinterpret_cast<uint8_t*>(selfObj + 0x471);
+    uint8_t snapMod[0x34];
+    uintptr_t body = *reinterpret_cast<uintptr_t*>(selfObj + 0x378);
+    uint8_t snapBodyE0 = body ? *reinterpret_cast<uint8_t*>(body + 0xE0) : 0;
+
+    std::memcpy(snapSelfPos, reinterpret_cast<const void*>(selfObj + 0x38), sizeof(snapSelfPos));
+    std::memcpy(snapSelfFlags, reinterpret_cast<const void*>(selfObj + 0x80), sizeof(snapSelfFlags));
+    std::memcpy(snapOtherFlags, reinterpret_cast<const void*>(otherObj + 0x80), sizeof(snapOtherFlags));
+    std::memcpy(snapMod, reinterpret_cast<const void*>(mod), sizeof(snapMod));
+
+    reinterpret_cast<FnObjOnCollide>(fn)(reinterpret_cast<void*>(mod), reinterpret_cast<void*>(otherObj), pt, norm);
+
+    g_verifyChecks++;
+    g_verifyCrushChk++;
+
+    bool diff = (std::memcmp(snapSelfPos, reinterpret_cast<const void*>(selfObj + 0x38), sizeof(snapSelfPos)) != 0) ||
+                (std::memcmp(snapSelfFlags, reinterpret_cast<const void*>(selfObj + 0x80), sizeof(snapSelfFlags)) != 0) ||
+                (std::memcmp(snapOtherFlags, reinterpret_cast<const void*>(otherObj + 0x80), sizeof(snapOtherFlags)) != 0) ||
+                (std::memcmp(snapMod, reinterpret_cast<const void*>(mod), sizeof(snapMod)) != 0) ||
+                (*reinterpret_cast<uint32_t*>(selfObj + 0x26C) != snapSelf26C) ||
+                (*reinterpret_cast<uint8_t*>(selfObj + 0x471) != snapSelf471) ||
+                (body && *reinterpret_cast<uint8_t*>(body + 0xE0) != snapBodyE0);
+    if (diff) {
+        g_verifyMismatches++;
+        if (g_logFile && g_verifyMismatchLogs < 32) {
+            g_verifyMismatchLogs++;
+            fprintf(g_logFile, "[VERIFY-MISMATCH] %s skip mutated state! self=0x%08X other=0x%08X mod=0x%08X\n",
+                    tag, static_cast<unsigned>(selfObj), static_cast<unsigned>(otherObj), static_cast<unsigned>(mod));
+            fflush(g_logFile);
+        }
+    }
+}
+
 static void dispatchDirV3(uintptr_t selfColl, uintptr_t otherObj, void* pt, void* norm,
-                          const CollDirRes& dr, uint32_t curFrame, MainDispatchCounters& cnt) {
+                          const CollDirRes& dr, const ObjCollMeta& mSelf, const ObjCollMeta& mOther,
+                          uint32_t curFrame, uint32_t repathWaitFrames, uint32_t b4BrakeWaitFrames, MainDispatchCounters& cnt) {
+    uint32_t waitLim = mSelf.waitLim;
     uint8_t mode = dr.aiMode;
     uint8_t otherBits = dr.otherMods;
-    if (mode == 0 && otherBits == 0) return;
+    if (!g_verifyEnabled && mode == 0 && otherBits == 0) return;
 
     uintptr_t selfObj = selfColl - 0x74;
     uintptr_t selfAI  = *reinterpret_cast<uintptr_t*>(selfObj + 0x374);
+    const char* skipReason = (mode == 0) ? "Mode0Perm" : nullptr;
 
     // Monotonic 1ns fast-skip: if !bothAirHover && !status5 (guaranteed for mode 2 & 3) and [ai+0x1A9] != 0!
     if ((mode == 2 || mode == 3) && selfAI && *reinterpret_cast<uint8_t*>(selfAI + 0x1A9) != 0 &&
         ((*reinterpret_cast<uint32_t*>(selfObj + 0x26C)) & 0x20u) == 0) {
         cnt.flag1A9Skp++;
         mode = 0;
-        if (otherBits == 0) return;
+        skipReason = "Flag1A9";
+        if (!g_verifyEnabled && otherBits == 0) return;
+    }
+
+    // Live main-thread check for case 2 (0x00786368): no-op when !vehVsInf && waitOk && otherAI->waitCount<=0 && self wins prio!
+    if (mode == 2 && dr.blockType == 2u && (dr.dirFlags & 0x08u) == 0 && selfAI &&
+        *reinterpret_cast<uint32_t*>(selfAI + 0x190) <= waitLim && !isObjMutated(selfObj) && !isObjMutated(otherObj)) {
+        uintptr_t otherAI = *reinterpret_cast<uintptr_t*>(otherObj + 0x374);
+        if (otherAI && *reinterpret_cast<int32_t*>(otherAI + 0x190) <= 0) {
+            bool skipC2 = (dr.selfPrio > dr.otherPrio) ||
+                (dr.selfPrio == dr.otherPrio &&
+                 !reinterpret_cast<uint8_t(__thiscall*)(void*, void*)>(0x006EF7A0u)(
+                     reinterpret_cast<void*>(otherAI), reinterpret_cast<void*>(selfObj)));
+            if (skipC2) {
+                cnt.specSkp++;
+                mode = 0;
+                skipReason = "Case2NoWait";
+                if (!g_verifyEnabled && otherBits == 0) return;
+            }
+        }
+    }
+
+    // Live main-thread idempotent fast-path for blockType == 3 (0x007863B2 -> 0x0073B040(ai, repathWaitFrames))
+    // Note: evalAIOnCollideMeta already verified !0x6F04D0(selfAI, otherObj) when !vehVsInf && waitOk!
+    if (mode == 2 && dr.blockType == 3u && (dr.dirFlags & 0x08u) == 0 && selfAI &&
+        *reinterpret_cast<uint32_t*>(selfAI + 0x190) <= waitLim &&
+        !isObjMutated(selfObj) && !isObjMutated(otherObj)) {
+        if ((*reinterpret_cast<uint32_t*>(selfObj + 0x84) & 0x200000u) != 0 &&
+            *reinterpret_cast<uint32_t*>(selfAI + 0x190) != 0 &&
+            *reinterpret_cast<uint8_t*>(selfAI + 0x43A) != 0 &&
+            *reinterpret_cast<uint32_t*>(selfAI + 0x1A4) == repathWaitFrames) {
+            cnt.specSkp++;
+            mode = 0;
+            skipReason = "Case3Idemp";
+            if (!g_verifyEnabled && otherBits == 0) return;
+        }
+    }
+
+    // Live main-thread inline fast-path for blockType == 4 (both otherBraking & speed-match!)
+    if (mode == 2 && dr.blockType == 4u && (dr.dirFlags & 0x08u) == 0 && selfAI &&
+        *reinterpret_cast<uint32_t*>(selfAI + 0x190) <= waitLim &&
+        !isObjMutated(selfObj) && !isObjMutated(otherObj)) {
+        uintptr_t otherAI = *reinterpret_cast<uintptr_t*>(otherObj + 0x374);
+        bool otherBraking = ((*reinterpret_cast<uint32_t*>(otherObj + 0x84) & ((1u << 21) | (1u << 19))) != 0) ||
+                            (otherAI && *reinterpret_cast<int32_t*>(otherAI + 0x190) > 0);
+        if (otherBraking) {
+            // 0x00786554..0x007865E4: calls 0x0073B040(selfAI, b4BrakeWaitFrames)!
+            // 100% idempotent no-op after first call on this unit!
+            if ((*reinterpret_cast<uint32_t*>(selfObj + 0x84) & 0x200000u) != 0 &&
+                *reinterpret_cast<uint32_t*>(selfAI + 0x190) != 0 &&
+                *reinterpret_cast<uint8_t*>(selfAI + 0x43A) != 0 &&
+                *reinterpret_cast<uint32_t*>(selfAI + 0x1A4) == b4BrakeWaitFrames) {
+                cnt.specSkp++;
+                mode = 0;
+                skipReason = "Case4BrakeIdemp";
+                if (!g_verifyEnabled && otherBits == 0) return;
+            }
+        } else if ((dr.dirFlags & 0x10u) != 0 && otherAI) {
+            uintptr_t selfLoco = *reinterpret_cast<uintptr_t*>(selfAI + 0x21C);
+            uintptr_t othLoco  = *reinterpret_cast<uintptr_t*>(otherAI + 0x21C);
+            if (selfLoco && othLoco) {
+                float neg1 = *reinterpret_cast<const float*>(0x00BE6778u);
+                float minS = *reinterpret_cast<const float*>(0x00BE6670u);
+                // Exact live 0x00777A40(otherLoco, otherObj): min(otherMaxSpd75C, live otherLoco->0x24)
+                float othMax = mOther.maxSpd75C;
+                float othCap = *reinterpret_cast<const float*>(othLoco + 0x24);
+                if (othCap != neg1 && othCap <= othMax) othMax = othCap;
+                float cap = (mSelf.maxSpd75C > othMax)
+                    ? mOther.curSpd6DD
+                    : (mOther.curSpd6DD * *reinterpret_cast<const float*>(0x00BE6B84u));
+                float finalCap = (cap == neg1) ? neg1 : ((cap > minS) ? cap : minS);
+
+                if (g_verifyEnabled) {
+                    float prevCap = *reinterpret_cast<float*>(selfLoco + 0x24);
+                    uint8_t prev1A8 = *reinterpret_cast<uint8_t*>(selfAI + 0x1A8);
+                    reinterpret_cast<FnHandleCollWithUnit>(ra3::FN_AI_HandleCollWithUnit)(
+                        reinterpret_cast<void*>(selfAI), reinterpret_cast<void*>(selfObj),
+                        reinterpret_cast<void*>(otherObj), 4u, (dr.dirFlags & 1u), dr.selfPrio, dr.otherPrio);
+                    float vanCap = *reinterpret_cast<float*>(selfLoco + 0x24);
+                    uint8_t van1A8 = *reinterpret_cast<uint8_t*>(selfAI + 0x1A8);
+                    g_verifyChecks++;
+                    g_verifyB4FastChk++;
+                    uint32_t bOpt, bVan;
+                    std::memcpy(&bOpt, &finalCap, 4);
+                    std::memcpy(&bVan, &vanCap, 4);
+                    if (bOpt != bVan || van1A8 != 2u) {
+                        g_verifyMismatches++;
+                        if (g_logFile && g_verifyMismatchLogs < 32) {
+                            g_verifyMismatchLogs++;
+                            fprintf(g_logFile, "[VERIFY-MISMATCH] B4Inline cap=0x%08X/0x%08X 1A8=%u self=0x%08X\n",
+                                    bOpt, bVan, static_cast<unsigned>(van1A8), static_cast<unsigned>(selfObj));
+                            fflush(g_logFile);
+                        }
+                    }
+                    (void)prevCap; (void)prev1A8;
+                } else {
+                    *reinterpret_cast<float*>(selfLoco + 0x24) = finalCap;
+                    *reinterpret_cast<uint8_t*>(selfAI + 0x1A8) = 2u;
+                }
+                g_s3B4InlineRan++;
+                cnt.directRan++;
+                mode = 0;
+                skipReason = nullptr; // already executed!
+                if (otherBits == 0) return;
+            }
+        }
     }
 
     // Live main-thread checks for case 5 & case 6 (when !vehVsInf):
@@ -2060,13 +3068,13 @@ static void dispatchDirV3(uintptr_t selfColl, uintptr_t otherObj, void* pt, void
             }
         }
         if (goesToCase5) {
-            uint32_t waitLim = reinterpret_cast<FnU32_0>(0x006D8E40u)(reinterpret_cast<void*>(selfObj)) * 2u + 1u;
             if (*reinterpret_cast<uint32_t*>(selfAI + 0x190) <= waitLim) {
                 // 1) Cooldown + ally fast-skip (case 6 with live otherAI->waitCount > 0)
                 if ((dr.dirFlags & 0x06u) == 0x06u) {
                     cnt.specSkp++;
                     mode = 0;
-                    if (otherBits == 0) return;
+                    skipReason = "Case6Cooldown";
+                    if (!g_verifyEnabled && otherBits == 0) return;
                 }
                 // 2) Monotonicity Theorem cache on sub_69D240(selfObj, goalPos, 0):
                 //    Only when [ai+0x180]==0 && [ai+0x184]==0 (so 0x78653A writes 0->0 and 0x6F0360 sees 0)
@@ -2078,7 +3086,8 @@ static void dispatchDirV3(uintptr_t selfColl, uintptr_t otherObj, void* pt, void
                         g_b56PassCacheHit++;
                         cnt.specSkp++;
                         mode = 0;
-                        if (otherBits == 0) return;
+                        skipReason = "GoalPassCache";
+                        if (!g_verifyEnabled && otherBits == 0) return;
                     } else if (cached == -1) {
                         float gp[3]{};
                         reinterpret_cast<void*(__thiscall*)(void*, float*)>(0x006EF670u)(reinterpret_cast<void*>(selfAI), gp);
@@ -2089,7 +3098,8 @@ static void dispatchDirV3(uintptr_t selfColl, uintptr_t otherObj, void* pt, void
                             g_b56PassCacheHit++;
                             cnt.specSkp++;
                             mode = 0;
-                            if (otherBits == 0) return;
+                            skipReason = "GoalPass0";
+                            if (!g_verifyEnabled && otherBits == 0) return;
                         }
                     }
                 }
@@ -2102,7 +3112,8 @@ static void dispatchDirV3(uintptr_t selfColl, uintptr_t otherObj, void* pt, void
         if (!isObjMutated(selfObj) && !isObjMutated(otherObj)) {
             cnt.specSkp++;
             mode = 0;
-            if (otherBits == 0) return;
+            skipReason = "Mode3Spec";
+            if (!g_verifyEnabled && otherBits == 0) return;
         } else {
             cnt.dirtyRe++;
             isDirtyFallback = true;
@@ -2124,19 +3135,46 @@ static void dispatchDirV3(uintptr_t selfColl, uintptr_t otherObj, void* pt, void
         uintptr_t vt  = *reinterpret_cast<uintptr_t*>(mod);
         uintptr_t fn  = *reinterpret_cast<uintptr_t*>(vt);
         if (fn == ra3::FN_AIUpdate_OnCollide) {
-            if (mode == 0) continue;
+            if (mode == 0) {
+                if (g_verifyEnabled && skipReason != nullptr) {
+                    verifyAiSkipShadow(skipReason, mod, selfObj, otherObj, pt, norm);
+                }
+                continue;
+            }
             uintptr_t ai = mod - 0x28;
             if (mode == 2 && *reinterpret_cast<uint8_t*>(ai + 0x1A9) != 0 &&
                 ((*reinterpret_cast<uint32_t*>(selfObj + 0x26C)) & 0x20u) == 0) {
                 cnt.flag1A9Skp++;
+                if (g_verifyEnabled) {
+                    verifyAiSkipShadow("Loop1A9", mod, selfObj, otherObj, pt, norm);
+                }
                 continue;
             }
             if (mode == 2 && !isObjMutated(selfObj) && !isObjMutated(otherObj)) {
+                if (g_verifyEnabled) {
+                    g_verifyChecks++;
+                    g_verifyDir786Chk++;
+                    uint32_t liveBt = reinterpret_cast<FnU32Ptr1>(ra3::FN_AI_FindBlockingAhead)(
+                        reinterpret_cast<void*>(ai), reinterpret_cast<void*>(otherObj));
+                    uintptr_t otherAI = *reinterpret_cast<uintptr_t*>(otherObj + 0x374);
+                    uint8_t liveOM = otherAI ? reinterpret_cast<FnBoolU8>(ra3::FN_AI_IsMoving)(reinterpret_cast<void*>(otherAI), 0) : 0;
+                    if (liveBt != dr.blockType || liveOM != (dr.dirFlags & 1u)) {
+                        g_verifyMismatches++;
+                        if (g_logFile && g_verifyMismatchLogs < 32) {
+                            g_verifyMismatchLogs++;
+                            fprintf(g_logFile, "[VERIFY-MISMATCH] Dir786 args bt=%u/%u oMov=%u/%u self=0x%08X other=0x%08X\n",
+                                    dr.blockType, liveBt, (dr.dirFlags & 1u), liveOM,
+                                    static_cast<unsigned>(selfObj), static_cast<unsigned>(otherObj));
+                            fflush(g_logFile);
+                        }
+                    }
+                }
                 uintptr_t b150 = *reinterpret_cast<uintptr_t*>(ai + 0x150);
                 uintptr_t b478 = *reinterpret_cast<uintptr_t*>(ai + 0x478);
                 uint32_t  b26C = *reinterpret_cast<uint32_t*>(selfObj + 0x26C);
 
                 cnt.directRan++;
+                if (g_xrayEnabled && dr.blockType <= 6u) g_dir786BlockCnt[dr.blockType]++;
                 reinterpret_cast<FnHandleCollWithUnit>(ra3::FN_AI_HandleCollWithUnit)(
                     reinterpret_cast<void*>(ai),
                     reinterpret_cast<void*>(selfObj),
@@ -2179,22 +3217,40 @@ static void dispatchDirV3(uintptr_t selfColl, uintptr_t otherObj, void* pt, void
                 }
             }
         } else if (fn == ra3::FN_CrushCollide_OnCollide) {
-            if ((otherBits & 0x01u) == 0) continue;
+            if ((otherBits & 0x01u) == 0) {
+                if (g_verifyEnabled) {
+                    verifyCrushOr7C8940SkipShadow("CrushCollide", fn, mod, selfObj, otherObj, pt, norm);
+                }
+                continue;
+            }
             ObjCollSnap sSelf{}, sOther{};
             sSelf.capture(selfObj);
             sOther.capture(otherObj);
             reinterpret_cast<FnObjOnCollide>(fn)(reinterpret_cast<void*>(mod), reinterpret_cast<void*>(otherObj), pt, norm);
             g_s3OtherModCalls++;
+            if (g_xrayEnabled) g_s3CrushRan++;
             if (sSelf.changed(selfObj)) markObjMutated(selfObj);
             if (sOther.changed(otherObj)) markObjMutated(otherObj);
         } else {
-            if ((otherBits & 0x02u) == 0) continue;
-            if (fn == 0x007C8940u && *reinterpret_cast<uint8_t*>(mod + 0x1Cu) == 0) continue;
+            if ((otherBits & 0x02u) == 0) {
+                if (g_verifyEnabled && (fn == 0x007C8940u || fn == 0x006D40E0u || fn == 0x007CD250u)) {
+                    const char* tag = (fn == 0x006D40E0u) ? "Mod6D40E0" : ((fn == 0x007CD250u) ? "Mod7CD250" : "Mod7C8940");
+                    verifyCrushOr7C8940SkipShadow(tag, fn, mod, selfObj, otherObj, pt, norm);
+                }
+                continue;
+            }
+            if (fn == 0x007C8940u && *reinterpret_cast<uint8_t*>(mod + 0x1Cu) == 0) {
+                if (g_verifyEnabled) {
+                    verifyCrushOr7C8940SkipShadow("Mod7C8940Live", fn, mod, selfObj, otherObj, pt, norm);
+                }
+                continue;
+            }
             ObjCollSnap sSelf{}, sOther{};
             sSelf.capture(selfObj);
             sOther.capture(otherObj);
             reinterpret_cast<FnObjOnCollide>(fn)(reinterpret_cast<void*>(mod), reinterpret_cast<void*>(otherObj), pt, norm);
             g_s3OtherModCalls++;
+            if (g_xrayEnabled) { g_s3NonCrushRan++; g_s3HotOtherFn = fn; }
             if (sSelf.changed(selfObj)) markObjMutated(selfObj);
             if (sOther.changed(otherObj)) markObjMutated(otherObj);
         }
@@ -2209,8 +3265,13 @@ void __fastcall Hook_CollisionUpdate(void* self, void*) {
         safeReadPtr(inner, &headObj) && headObj != 0) {
         *reinterpret_cast<uint8_t*>(inner + ra3::OFF_CollInner_InUpdate) = 1;
 
+        bool runMT = g_multiCoreEnabled.load(std::memory_order_relaxed);
         int64_t t1 = qpcNow();
-        reinterpret_cast<FnVoidThiscall>(ra3::FN_Coll_Stage1_Reset)(reinterpret_cast<void*>(inner));
+        if (runMT) {
+            runParallelStage1Reset(inner);
+        } else {
+            reinterpret_cast<FnVoidThiscall>(ra3::FN_Coll_Stage1_Reset)(reinterpret_cast<void*>(inner));
+        }
         int64_t t2 = qpcNow();
         recordSample(B_COLL_STAGE1_RESET, t2 - t1);
 
@@ -2218,7 +3279,6 @@ void __fastcall Hook_CollisionUpdate(void* self, void*) {
         int64_t t3 = qpcNow();
         recordSample(B_COLL_STAGE2_SAP, t3 - t2);
 
-        bool runMT = g_multiCoreEnabled.load(std::memory_order_relaxed);
         uint32_t totP = 0, needP = 0, s1P = 0, maxCh = 0;
         bool okCollect = collectCollJobsSafe(inner, &totP, &needP, &s1P, &maxCh);
         g_collTel.totalPairsSum += totP;
@@ -2232,25 +3292,40 @@ void __fastcall Hook_CollisionUpdate(void* self, void*) {
 
         uint32_t curFrame = readSimFrame();
         uint32_t repathWaitFrames = 0;
+        uint32_t b4BrakeWaitFrames = 0;
         {
             uintptr_t gl = 0;
             if (safeReadPtr(ra3::PTR_TheGameLogic, &gl) && gl) {
                 int32_t baseWait = *reinterpret_cast<const int32_t*>(0x00CAF9D0u);
                 float speedScale = *reinterpret_cast<const float*>(gl + 0x1BC);
-                repathWaitFrames = static_cast<uint32_t>(static_cast<int64_t>(static_cast<double>(baseWait) * static_cast<double>(speedScale)));
+                float fpsScale   = *reinterpret_cast<const float*>(0x00CDBC58u);
+                float mulConst   = *reinterpret_cast<const float*>(0x00BE6678u);
+                repathWaitFrames  = static_cast<uint32_t>(static_cast<int64_t>(static_cast<double>(baseWait) * static_cast<double>(speedScale)));
+                b4BrakeWaitFrames = static_cast<uint32_t>(static_cast<int64_t>(static_cast<double>(speedScale) * static_cast<double>(fpsScale) * static_cast<double>(mulConst)));
             }
         }
 
         if (runMT && okCollect && g_collJobCount >= 64) {
             int64_t tm0 = qpcNow();
             uint32_t nJobs = g_collJobCount;
-            uint32_t nChunks = std::min<uint32_t>(g_pool.workerCount(), (nJobs + 63u) / 64u);
+            uint32_t nMetas = g_objMetaCount;
+            uint32_t nMetaChunks = std::min<uint32_t>(g_pool.workerCount() + 1u, (nMetas + 63u) / 64u);
+            uint32_t nChunks = std::min<uint32_t>(g_pool.workerCount() + 1u, (nJobs + 63u) / 64u);
+            CollBatchCtx ctx{g_collJobs, g_objMeta, nJobs, nMetas, nMetaChunks, curFrame, repathWaitFrames, true};
+            if (nMetas > 0) {
+                if (nMetaChunks >= 2) {
+                    g_pool.parallelFor(nMetaChunks, &parallelObjMetaChunk, &ctx);
+                } else {
+                    ctx.numChunks = 1;
+                    parallelObjMetaChunk(0, &ctx);
+                }
+            }
+            ctx.numChunks = nChunks;
             if (nChunks >= 2) {
-                CollBatchCtx ctx{g_collJobs, nJobs, nChunks, curFrame, repathWaitFrames, true};
                 g_mtDispatches.fetch_add(1, std::memory_order_relaxed);
                 g_pool.parallelFor(nChunks, &parallelCollStage3Chunk, &ctx);
             } else {
-                CollBatchCtx ctx{g_collJobs, nJobs, 1, curFrame, repathWaitFrames, true};
+                ctx.numChunks = 1;
                 parallelCollStage3Chunk(0, &ctx);
             }
             int64_t tm1 = qpcNow();
@@ -2300,7 +3375,7 @@ void __fastcall Hook_CollisionUpdate(void* self, void*) {
                 }
 
                 // Skip immediately if both directions are permanently no-op!
-                if (j.dirA.aiMode == 0 && j.dirA.otherMods == 0 && j.dirB.aiMode == 0 && j.dirB.otherMods == 0) continue;
+                if (!g_verifyEnabled && j.dirA.aiMode == 0 && j.dirA.otherMods == 0 && j.dirB.aiMode == 0 && j.dirB.otherMods == 0) continue;
 
                 // Re-verify both colliders still alive (exact match to 0x998154 / 0x9981CA)
                 uintptr_t cA = *reinterpret_cast<uintptr_t*>(j.nodeA + 0x04);
@@ -2309,20 +3384,22 @@ void __fastcall Hook_CollisionUpdate(void* self, void*) {
 
                 void* pt   = reinterpret_cast<void*>(j.pairNode + 0x14);
                 void* norm = reinterpret_cast<void*>(j.pairNode + 0x20);
+                const ObjCollMeta& mA = g_objMeta[j.metaA];
+                const ObjCollMeta& mB = g_objMeta[j.metaB];
 
-                if (j.dirA.aiMode != 0 || j.dirA.otherMods != 0) {
-                    dispatchDirV3(cA, cB - 0x74, pt, norm, j.dirA, curFrame, cnt);
+                if (g_verifyEnabled || j.dirA.aiMode != 0 || j.dirA.otherMods != 0) {
+                    dispatchDirV3(cA, cB - 0x74, pt, norm, j.dirA, mA, mB, curFrame, repathWaitFrames, b4BrakeWaitFrames, cnt);
                     cA = *reinterpret_cast<uintptr_t*>(j.nodeA + 0x04);
                     cB = *reinterpret_cast<uintptr_t*>(j.nodeB + 0x04);
                     if (!cA || !cB) continue;
                 }
-                if (j.dirB.aiMode != 0 || j.dirB.otherMods != 0) {
+                if (g_verifyEnabled || j.dirB.aiMode != 0 || j.dirB.otherMods != 0) {
                     float negN[3] = {
                         -reinterpret_cast<float*>(norm)[0],
                         -reinterpret_cast<float*>(norm)[1],
                         -reinterpret_cast<float*>(norm)[2]
                     };
-                    dispatchDirV3(cB, cA - 0x74, pt, negN, j.dirB, curFrame, cnt);
+                    dispatchDirV3(cB, cA - 0x74, pt, negN, j.dirB, mB, mA, curFrame, repathWaitFrames, b4BrakeWaitFrames, cnt);
                 }
             }
             g_aiCollSpecSkipped.fetch_add(cnt.specSkp, std::memory_order_relaxed);
@@ -2339,15 +3416,18 @@ void __fastcall Hook_CollisionUpdate(void* self, void*) {
 
         *reinterpret_cast<uint8_t*>(inner + ra3::OFF_CollInner_InUpdate) = 0;
 
-        // Deterministic checkpoint every 50 frames (hashes exact X/Y/Z IEEE-754 bits of all objects!)
-        if (curFrame >= 2400 && (curFrame % 50) == 0 && curFrame != g_lastDetCheckFrame && g_logFile) {
+        // Deterministic checkpoint every 50 frames (hashes exact X/Y/Z IEEE-754 bits + TheAI->m_nextGroupID!)
+        if (curFrame >= 50 && (curFrame % 50) == 0 && curFrame != g_lastDetCheckFrame && g_logFile) {
             g_lastDetCheckFrame = curFrame;
             uint32_t lCnt[4]{};
             readUpdateModuleCounts(lCnt);
             uint32_t totM = lCnt[0] + lCnt[1] + lCnt[2] + lCnt[3];
             uint64_t posHash = computeCollPosHashSafe(inner);
-            fprintf(g_logFile, "[DET-CHECK] Frame=%u MultiCore=%d UpdMods=%u [%u/%u/%u/%u] CollPairs=%u PosHash=0x%016llX\n",
-                    curFrame, runMT ? 1 : 0, totM, lCnt[0], lCnt[1], lCnt[2], lCnt[3], totP,
+            uintptr_t theAI = 0;
+            uint32_t nextGrpId = 0;
+            if (safeReadPtr(ra3::PTR_TheAI, &theAI) && theAI) safeReadU32(theAI + 0x38, &nextGrpId);
+            fprintf(g_logFile, "[DET-CHECK] Frame=%u MultiCore=%d UpdMods=%u [%u/%u/%u/%u] CollPairs=%u NextGrpID=%u PosHash=0x%016llX\n",
+                    curFrame, runMT ? 1 : 0, totM, lCnt[0], lCnt[1], lCnt[2], lCnt[3], totP, nextGrpId,
                     static_cast<unsigned long long>(posHash));
             fflush(g_logFile);
         }
@@ -2459,9 +3539,9 @@ DWORD WINAPI InitThread(LPVOID) {
 
     if (g_logFile) {
         fprintf(g_logFile, "==================================================================\n");
-        fprintf(g_logFile, " RA3RevoEngine Phase 2 v2 - Target#1 Deep X-Ray + SSE2 + 6-Core\n");
+        fprintf(g_logFile, " RA3RevoEngine Phase 4 - Deterministic Multi-Core + Zero-Waste Engine\n");
         fprintf(g_logFile, " Hotkeys: [F7] Pathfind Unlock (16000 cells, Repath 32 - NO NERF)\n");
-        fprintf(g_logFile, "          [F8] Multi-Core Worker Pool (6 Zen4 Physical Cores)\n");
+        fprintf(g_logFile, "          [F8] Multi-Core Deterministic Engine (5-Core Coll + PathOpt + SquadOpt)\n");
         fprintf(g_logFile, "          [F9] Core-0 Exclusive Main Thread Affinity\n");
         fprintf(g_logFile, "==================================================================\n");
         fflush(g_logFile);
@@ -2475,13 +3555,19 @@ DWORD WINAPI InitThread(LPVOID) {
         return 1;
     }
 
-    // Allow automated A/B testing via env vars RA3REVO_NO_MT=1 and RA3REVO_NO_F7=1
+    // Allow automated A/B testing & verification via env vars
     wchar_t envBuf[16]{};
     if (GetEnvironmentVariableW(L"RA3REVO_NO_MT", envBuf, 16) > 0 && envBuf[0] == L'1') {
         g_multiCoreEnabled.store(false);
     }
     if (GetEnvironmentVariableW(L"RA3REVO_NO_F7", envBuf, 16) > 0 && envBuf[0] == L'1') {
         g_pathUnlockEnabled.store(false);
+    }
+    if (GetEnvironmentVariableW(L"RA3REVO_VERIFY", envBuf, 16) > 0 && envBuf[0] == L'1') {
+        g_verifyEnabled = true;
+    }
+    if (GetEnvironmentVariableW(L"RA3REVO_XRAY", envBuf, 16) > 0 && envBuf[0] == L'1') {
+        g_xrayEnabled = true;
     }
 
     g_pool.start(4);
@@ -2597,9 +3683,33 @@ DWORD WINAPI InitThread(LPVOID) {
 
     // AIUpdateInterface::update (0x007D9F10) — O(N^2) AIGroup thrashing fix (52x faster, bit-exact!)
     installCall("AIUpd->SquadOpt(70CAC0)", 0x007DA152u, 0x0070CAC0u, reinterpret_cast<void*>(&Hook_AIUpd_70CAC0));
+    // Pathfind::isGoalCellPassable (0x0069D240) — Short-circuit 69C160 + early-exit 690680 (13x faster, bit-exact!)
+    installCall("Path->69C160(ShortCut)",  0x0069D4C1u, 0x0069C160u, reinterpret_cast<void*>(&Hook_69C160_ShortCircuit));
+    installCall("Path->690680(EarlyExit)", 0x0069D4FAu, 0x00690680u, reinterpret_cast<void*>(&Hook_690680_BoolOnly));
+
+    // Optional deep X-Ray hooks inside AIUpdateInterface::update & Strat.Sub1 (ZERO overhead unless RA3REVO_XRAY=1)
+    if (g_xrayEnabled) {
+        installCall("AIUpd->7560C0",    0x007D9FA0u, 0x007560C0u, reinterpret_cast<void*>(&Hook_AIU_7560C0));
+        installCall("AIUpd->7558B0",    0x007D9FA8u, 0x007558B0u, reinterpret_cast<void*>(&Hook_AIU_7558B0));
+        installCall("AIUpd->837E90",    0x007DA011u, 0x00837E90u, reinterpret_cast<void*>(&Hook_AIU_837E90));
+        installCall("AIUpd->4E8BF0_1",  0x007DA023u, 0x004E8BF0u, reinterpret_cast<void*>(&Hook_AIU_4E8BF0));
+        installCall("AIUpd->830320",    0x007DA0AEu, 0x00830320u, reinterpret_cast<void*>(&Hook_AIU_830320));
+        installCall("AIUpd->4E8BF0_2",  0x007DA0FFu, 0x004E8BF0u, reinterpret_cast<void*>(&Hook_AIU_4E8BF0));
+        installCall("AIUpd->7A9870",    0x007DA106u, 0x007A9870u, reinterpret_cast<void*>(&Hook_AIU_7A9870));
+        installCall("AIUpd->73AEA0",    0x007DA138u, 0x0073AEA0u, reinterpret_cast<void*>(&Hook_AIU_73AEA0));
+        installCall("AIUpd->7215B0",    0x007DA13Fu, 0x007215B0u, reinterpret_cast<void*>(&Hook_AIU_7215B0));
+        installCall("AIUpd->69D240_1",  0x007DA1B8u, 0x0069D240u, reinterpret_cast<void*>(&Hook_AIU_69D240));
+        installCall("AIUpd->69D240_2",  0x007DA21Du, 0x0069D240u, reinterpret_cast<void*>(&Hook_AIU_69D240));
+        installCall("Strat1->8A71E0",   0x008D6DDAu, 0x008A71E0u, reinterpret_cast<void*>(&Hook_S1_8A71E0));
+        installCall("Strat1->8D3D50",   0x008D6DF4u, 0x008D3D50u, reinterpret_cast<void*>(&Hook_S1_8D3D50));
+        installCall("Strat1->8C95A0",   0x008D6DFBu, 0x008C95A0u, reinterpret_cast<void*>(&Hook_S1_8C95A0));
+        installCall("Strat1->8D0390",   0x008D6E18u, 0x008D0390u, reinterpret_cast<void*>(&Hook_S1_8D0390));
+    }
 
     if (g_logFile) {
-        fprintf(g_logFile, "[READY] Phase 2 v3 (Deterministic X-Ray) active! Waiting for frames...\n");
+        fprintf(g_logFile, "[READY] Phase 4 (Deterministic Multi-Core%s%s) active! Waiting for frames...\n",
+                g_verifyEnabled ? " + SHADOW-VERIFY" : "",
+                g_xrayEnabled ? " + X-RAY" : "");
         fflush(g_logFile);
     }
     return 0;
