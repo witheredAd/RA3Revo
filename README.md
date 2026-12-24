@@ -2,6 +2,10 @@
   <img src="assets/banner.png" alt="RA3Revo — Deterministic Multi-Core Engine & Profiler for Red Alert 3" width="100%">
 </p>
 
+<p align="center">
+  <b>English</b> · <a href="README.zh-CN.md">简体中文</a>
+</p>
+
 # RA3Revo
 
 **Deterministic multi-core engine accelerator and real-time profiler for Command & Conquer: Red Alert 3 (1.12).**
@@ -13,10 +17,8 @@ Late-game Red Alert 3 (especially heavy PVE custom maps, 8-player matches, and C
 - **Compatible with Vanilla 1.12, Corona Mod, and RA3BattleNet** — zero hook conflicts across all 41 hooks (verified alongside Corona & RA3BattleNet 8-player / Faction Expansion builds)
 - **Non-invasive** — runtime DLL injection with clean unload and built-in crash diagnostics
 
-> [!NOTE]
-> **Multiplayer & Private Room Guidelines**
-> - Compatible with **RA3BattleNet private rooms** and **LAN** (all 41 hooks verified zero-conflict with RA3BattleNet's `NativeDll.dll`).
-> - **`F8` (Multi-Core Engine)** is 100% bit-exact equivalent to vanilla. **`F7` (Pathfind Unlock)** changes the per-tick repath budget, so **all peers in a room must keep the same `F7` setting** (and avoid toggling `F7` mid-match). Please do not inject with `F7` enabled into public rooms where other players do not use it.
+> [!WARNING]
+> **Multiplayer Lockstep Notice:** Red Alert 3 uses peer-to-peer **deterministic lockstep** (no authoritative host). In multiplayer matches, all players must load RA3Revo together — see [Live Hotkeys & Multiplayer Lockstep](#3-live-hotkeys--multiplayer-lockstep).
 
 ---
 
@@ -57,13 +59,17 @@ Outputs `engine\RA3RevoEngine.dll` and `engine\ra3revo_inject.exe`.
 1. Launch **Red Alert 3 1.12** (Vanilla, Corona Launcher, or **RA3BattleNet**).
 2. Double-click **`engine\run_profiler.bat`** (auto-attaches to the game process and streams live metrics to `engine\ra3revo_profile.log`).
 
-### 3. Live Hotkeys
+### 3. Live Hotkeys & Multiplayer Lockstep
 
 | Hotkey | Default | What It Does | Behavior-Equivalent? |
 |---|:-:|---|:-:|
 | **`F8`** | **ON** | **Deterministic 5-Core Collision + Zero-Waste Engine** | **Yes (100% bit-exact)** |
-| **`F7`** | **ON** | **Pathfind Budget Unlock** (`maxCellsPerFrame: 2000 → 16000`, `Q2_RepathCap: 2 → 32`) to stop large armies from stalling | **No (all peers must match)** |
+| **`F7`** | **ON** | **Pathfind Budget Unlock** (`maxCellsPerFrame: 2000 → 16000`, `Q2_RepathCap: 2 → 32`) to stop large armies from stalling | **No (changes repath budget)** |
 | **`F9`** | **OFF** | Pin main thread to Core 0 (leave OFF on laptops to avoid thermal/STAPM throttling) | **Yes** |
+
+**Multiplayer Lockstep Notes** (Red Alert 3 uses peer-to-peer **deterministic lockstep** with no authoritative host):
+- **`F7` (`Pathfind Budget Unlock`) changes game behavior**: all players in the match **must use the exact same `F7` state** (all ON or all OFF, and do not toggle `F7` mid-match), otherwise the match will **desync (Out of Sync)**.
+- **`F8` (Deterministic Multi-Core Engine) is strongly recommended for all peers**: even though `F8` is 100% bit-exact and will not cause desync on its own, lockstep waits on every logic tick until **every peer finishes computing the frame** — so if only one player enables `F8`, the match speed is still bottlenecked by the slower peer.
 
 ---
 
