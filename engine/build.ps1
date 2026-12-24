@@ -1,10 +1,35 @@
 $ErrorActionPreference = 'Stop'
-$vcvars = 'C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars32.bat'
-$engDir = '.\engine'
+$engDir = $PSScriptRoot
 $batPath = Join-Path $engDir '_do_build.bat'
 
-if (-not (Test-Path $vcvars)) {
-    throw "Cannot find vcvars32.bat at $vcvars"
+function Find-VcVars32 {
+    if ($env:VCVARS32 -and (Test-Path -LiteralPath $env:VCVARS32)) {
+        return $env:VCVARS32
+    }
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (Test-Path -LiteralPath $vswhere) {
+        $vsRoot = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
+        if ($vsRoot) {
+            $cand = Join-Path $vsRoot.Trim() 'VC\Auxiliary\Build\vcvars32.bat'
+            if (Test-Path -LiteralPath $cand) { return $cand }
+        }
+    }
+    foreach ($drive in @('C:', 'D:', 'E:')) {
+        foreach ($ver in @('2022', '2019')) {
+            foreach ($ed in @('Enterprise', 'Professional', 'Community', 'BuildTools')) {
+                $cand = "$drive\Program Files\Microsoft Visual Studio\$ver\$ed\VC\Auxiliary\Build\vcvars32.bat"
+                if (Test-Path -LiteralPath $cand) { return $cand }
+                $cand86 = "$drive\Program Files (x86)\Microsoft Visual Studio\$ver\$ed\VC\Auxiliary\Build\vcvars32.bat"
+                if (Test-Path -LiteralPath $cand86) { return $cand86 }
+            }
+        }
+    }
+    return $null
+}
+
+$vcvars = Find-VcVars32
+if (-not $vcvars) {
+    throw "Cannot locate Visual Studio x86 toolchain (vcvars32.bat). Install MSVC Build Tools or set VCVARS32."
 }
 
 $bat = @"

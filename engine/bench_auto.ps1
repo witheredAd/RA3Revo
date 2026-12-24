@@ -21,7 +21,7 @@
 
 .EXAMPLE
     # Mode A: Fully automated 60s vanilla stress benchmark from a saved RA3Skirmish
-    .\engine\bench_auto.ps1 -SaveFile "%USERPROFILE%\Documents\Red Alert 3\SaveGames\stress_seed.RA3Skirmish" -DurationSec 60 -Label "p2v2_stress"
+    .\engine\bench_auto.ps1 -SaveFile "$env:USERPROFILE\Documents\Red Alert 3\SaveGames\stress_seed.RA3Skirmish" -DurationSec 60 -Label "p2v2_stress"
 
 .EXAMPLE
     # Mode B: Attach to CoronaLauncher match and capture 60s of live telemetry
@@ -43,8 +43,8 @@ param(
     [int]$WarmupSec = 4,
     [int]$LoadTimeoutSec = 90,
     [int]$MinUpdMods = 0,
-    [string]$GameExe = "C:\Program Files (x86)\Electronic Arts\Red Alert 3\Data\ra3_1.12.game",
-    [string]$SkuDef = "C:\Program Files (x86)\Electronic Arts\Red Alert 3\RA3_chinese_t_1.12.SkuDef",
+    [string]$GameExe = "",
+    [string]$SkuDef = "",
     [int]$Width = 800,
     [int]$Height = 600,
     [switch]$KeepGameOpen
@@ -52,6 +52,27 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+if (-not $GameExe -or -not $SkuDef) {
+    $ra3Dir = $env:RA3_DIR
+    if (-not $ra3Dir) {
+        foreach ($regPath in @(
+            'HKLM:\SOFTWARE\WOW6432Node\Electronic Arts\Electronic Arts\Red Alert 3',
+            'HKLM:\SOFTWARE\Electronic Arts\Electronic Arts\Red Alert 3'
+        )) {
+            if (Test-Path $regPath) {
+                $v = (Get-ItemProperty -Path $regPath -Name 'Install Dir' -ErrorAction SilentlyContinue).'Install Dir'
+                if ($v) { $ra3Dir = $v.TrimEnd('\'); break }
+            }
+        }
+    }
+    if (-not $ra3Dir) { $ra3Dir = 'C:\Program Files (x86)\Electronic Arts\Red Alert 3' }
+    if (-not $GameExe) { $GameExe = Join-Path $ra3Dir 'Data\ra3_1.12.game' }
+    if (-not $SkuDef) {
+        $skus = @(Get-ChildItem -Path $ra3Dir -Filter 'RA3_*_1.12.SkuDef' -ErrorAction SilentlyContinue)
+        $SkuDef = if ($skus.Count -gt 0) { $skus[0].FullName } else { Join-Path $ra3Dir 'RA3_english_1.12.SkuDef' }
+    }
+}
 
 $EngineDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = Split-Path -Parent $EngineDir

@@ -18,11 +18,11 @@
 
 [CmdletBinding()]
 param(
-    [string]$SaveFile = ".\benchmarks\seed_origin_phase3.RA3Skirmish",
+    [string]$SaveFile = "",
     [int]$DurationSec = 25,
     [int]$LoadTimeoutSec = 90,
-    [string]$GameExe = "C:\Program Files (x86)\Electronic Arts\Red Alert 3\Data\ra3_1.12.game",
-    [string]$SkuDef = "C:\Program Files (x86)\Electronic Arts\Red Alert 3\RA3_chinese_t_1.12.SkuDef",
+    [string]$GameExe = "",
+    [string]$SkuDef = "",
     [switch]$NoF7
 )
 
@@ -30,6 +30,28 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $EngineDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$RepoRoot  = Split-Path -Parent $EngineDir
+if (-not $SaveFile) { $SaveFile = Join-Path $RepoRoot "benchmarks\seed_origin_phase3.RA3Skirmish" }
+if (-not $GameExe -or -not $SkuDef) {
+    $ra3Dir = $env:RA3_DIR
+    if (-not $ra3Dir) {
+        foreach ($regPath in @(
+            'HKLM:\SOFTWARE\WOW6432Node\Electronic Arts\Electronic Arts\Red Alert 3',
+            'HKLM:\SOFTWARE\Electronic Arts\Electronic Arts\Red Alert 3'
+        )) {
+            if (Test-Path $regPath) {
+                $v = (Get-ItemProperty -Path $regPath -Name 'Install Dir' -ErrorAction SilentlyContinue).'Install Dir'
+                if ($v) { $ra3Dir = $v.TrimEnd('\'); break }
+            }
+        }
+    }
+    if (-not $ra3Dir) { $ra3Dir = 'C:\Program Files (x86)\Electronic Arts\Red Alert 3' }
+    if (-not $GameExe) { $GameExe = Join-Path $ra3Dir 'Data\ra3_1.12.game' }
+    if (-not $SkuDef) {
+        $skus = @(Get-ChildItem -Path $ra3Dir -Filter 'RA3_*_1.12.SkuDef' -ErrorAction SilentlyContinue)
+        $SkuDef = if ($skus.Count -gt 0) { $skus[0].FullName } else { Join-Path $ra3Dir 'RA3_english_1.12.SkuDef' }
+    }
+}
 $InjectorExe = Join-Path $EngineDir "ra3revo_inject.exe"
 $LiveLog = Join-Path $EngineDir "ra3revo_profile.log"
 $LiveCsv = Join-Path $EngineDir "ra3revo_frames.csv"

@@ -25,6 +25,7 @@ Works identically in BOTH vanilla RA3 1.12 and Corona Mod.
 from __future__ import annotations
 
 import argparse
+import os
 import pathlib
 import struct
 import sys
@@ -42,9 +43,19 @@ from ra3_map_io import (
     serialize_subchunks,
 )
 
-DEFAULT_BIG = pathlib.Path(r"C:\Program Files (x86)\Electronic Arts\Red Alert 3\Data\MapsMultiplayer.big")
-DEFAULT_OUT_DIR = pathlib.Path(
-    r"%USERPROFILE%\AppData\Roaming\Red Alert 3\Maps\RA3Revo_StressBench"
+def _detect_default_big() -> pathlib.Path:
+    ra3_dir = os.environ.get("RA3_DIR")
+    if ra3_dir:
+        return pathlib.Path(ra3_dir) / "Data" / "MapsMultiplayer.big"
+    return pathlib.Path(r"C:\Program Files (x86)\Electronic Arts\Red Alert 3\Data\MapsMultiplayer.big")
+
+
+DEFAULT_BIG = _detect_default_big()
+DEFAULT_OUT_DIR = (
+    pathlib.Path(os.environ.get("APPDATA", str(pathlib.Path.home() / "AppData" / "Roaming")))
+    / "Red Alert 3"
+    / "Maps"
+    / "RA3Revo_StressBench"
 )
 SOURCE_PREFIX = r"data\maps\official\map_mp_6_feasel1\map_mp_6_feasel1"
 
