@@ -29,22 +29,25 @@ Experimental **Command & Conquer: Red Alert 3 (`ra3_1.12.game`)** engine perform
 - **Microsecond Subsystem X-Ray Profiler**: Real-time QPC + RDTSC breakdown of `GameEngine`, `GameClient`, `GameLogic` Phases 1–5, Top-5 `UpdateModule` vtables, `CollisionManager` Stages 1–3, `AIBuildMgr`, `AIStrategyMgr`, and `PathfindSystem` queue depths (plus opt-in deep `RA3REVO_XRAY=1` inner probes).
 - **Laptop-Friendly Power Management (`F9` toggle, default OFF)**: Zero busy-spin workers (`WaitOnAddress(..., INFINITE)`) and unpinned threads by default to prevent laptop STAPM/thermal throttling.
 
-**Verified Paired Back-to-Back Benchmark — Extreme Load (`seed_origin_phase3.RA3Skirmish`, ~6,700–7,000 `UpdateModule`s, 57,349 collision pairs, same thermal state):**
-| Configuration | RenderFPS (Avg) | RenderFPS (P10 / Min) | SimHz (Avg) | `Coll.S3_Narrow` (Main) | `AIUpdate::update` (`0x7D9F10`) |
-|---|---:|---:|---:|---:|---:|
-| Pure Vanilla (`F7=OFF, F8=OFF`) | `5.96 FPS` | `4.55 / 4.55 FPS` | `2.96 Hz` | `207.8 ms/tick` | `54.3 µs/call` |
-| + `F7` PathUnlock (`F7=ON, F8=OFF`) | `5.12 FPS` | `3.96 / 3.96 FPS` | `2.55 Hz` | `254.8 ms/tick` | `22.9 µs/call` |
-| **+ Phase 4 Full (`F7=ON, F8=ON`)** | **`12.96 FPS` (`+117.4%` / `2.17×`)** | **`11.86 / 10.46 FPS` (`2.61×`)** | **`6.48 Hz` (`2.19×`)** | **`22.1 ms/tick` (`9.4×` less)** | **`12.4 µs/call` (`4.38×`)** |
+**Verified Same-Session Foreground 4-Way Benchmarks (Zero X-Ray Overhead):**
 
-> Under cool/plugged-in boost on the same `seed_origin_phase3` seed, Phase 4 reaches **`20.95 FPS` avg / `22.2 FPS` peak**.
+1. **`stress_seed_origin.RA3Skirmish` (~7,100–7,800 `UpdateModule`s, ~42,000 collision pairs):**
+| Configuration | RenderFPS (Avg) | RenderFPS (P10 / Min) | SimHz (Avg) | `Coll.S3_Narrow` (Main) | `AIUpdate::update` (`0x7D9F10`) | vs Vanilla / vs Phase 3 |
+|---|---:|---:|---:|---:|---:|---:|
+| Pure Vanilla (`F7=OFF, F8=OFF`) | `6.52 FPS` | `5.67 / 5.56` | `3.26 Hz` | `149.7 ms/tick` | `29.0 µs/call` | `1.00×` |
+| + `F7` PathUnlock (`F7=ON, F8=OFF`) | `10.51 FPS` | `9.39 / 9.39` | `5.26 Hz` | `92.3 ms/tick` | `29.5 µs/call` | `1.61×` |
+| + Phase 3 (`54c38ff`, `F7=ON, F8=ON`) | `16.89 FPS` | `15.37 / 15.37` | `8.44 Hz` | `38.8 ms/tick` | `10.6 µs/call` | `2.59×` (`1.00×`) |
+| **+ Phase 4 (`F7=ON, F8=ON`)** | **`23.67 FPS`** | **`22.31 / 22.16`** | **`11.86 Hz`** | **`15.0 ms/tick` (`10.0×` less)** | **`6.3 µs/call` (`4.6×`)** | **`3.63×` (`+40.1%` vs P3)** |
+
+2. **`seed_origin_phase3.RA3Skirmish` (~6,600–7,200 `UpdateModule`s, ~57,000 collision pairs):**
+| Configuration | RenderFPS (Avg) | RenderFPS (P10 / Min) | SimHz (Avg) | `Coll.S3_Narrow` (Main) | `AIUpdate::update` (`0x7D9F10`) | vs Vanilla / vs Phase 3 |
+|---|---:|---:|---:|---:|---:|---:|
+| Pure Vanilla (`F7=OFF, F8=OFF`) | `9.87 FPS` | `8.88 / 8.88` | `4.94 Hz` | `102.1 ms/tick` | `16.0 µs/call` | `1.00×` |
+| + `F7` PathUnlock (`F7=ON, F8=OFF`) | `8.88 FPS` | `7.77 / 7.77` | `4.44 Hz` | `143.9 ms/tick` | `19.1 µs/call` | `0.90×` |
+| + Phase 3 (`54c38ff`, `F7=ON, F8=ON`) | `15.98 FPS` | `14.43 / 14.21` | `7.97 Hz` | `35.3 ms/tick` | `14.2 µs/call` | `1.62×` (`1.00×`) |
+| **+ Phase 4 (`F7=ON, F8=ON`)** | **`22.29 FPS`** | **`20.57 / 20.23`** | **`11.12 Hz`** | **`15.4 ms/tick` (`6.6×` less)** | **`6.9 µs/call` (`2.3×`)** | **`2.26×` (`+39.5%` vs P3)** |
+
 > **Live Shadow Determinism Self-Test (`engine\test_determinism.ps1`):** **`6,866,343` live checks, `0` mismatches** (`100%` bit-exact parity).
-
-**Previous Mid-Load Benchmark (`stress_seed_origin.RA3Skirmish`, ~7,300 `UpdateModule`s, 38,000+ collision pairs, SimFrame 2405–2524):**
-| Configuration | RenderFPS (Avg) | SimHz (Avg) | `CollisionManager` | `AIUpdate::update` (`0x7D9F10`) |
-|---|---:|---:|---:|---:|
-| Pure Vanilla (`F7=OFF, F8=OFF`) | `10.07 FPS` | `5.03 Hz` | `108.9 ms/tick` | `66.1 ms/tick` |
-| + `F7` PathUnlock (`F7=ON, F8=OFF`) | `10.62 FPS` | `5.31 Hz` | `94.6 ms/tick` | `66.3 ms/tick` |
-| **+ Phase 3 Deterministic MT (`F7=ON, F8=ON`)** | **`17.17 FPS` (`+70.5%`)** | **`8.61 Hz` (`+71.2%`)** | **`53.7 ms/tick` (`2.03×`)** | **`23.9 ms/tick` (`2.77×`)** |
 
 **Build (MSVC 2022 x86):**
 ```powershell
