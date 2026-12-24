@@ -31,16 +31,18 @@ Experimental **Command & Conquer: Red Alert 3 (`ra3_1.12.game`)** engine perform
 
 **Verified Same-Session Foreground 4-Way Benchmarks (Zero X-Ray Overhead):**
 
-1. **`stress_seed_origin.RA3Skirmish` (~7,100–7,800 `UpdateModule`s, ~42,000 collision pairs):**
-| Configuration | RenderFPS (Avg) | RenderFPS (P10 / Min) | SimHz (Avg) | `Coll.S3_Narrow` (Main) | `AIUpdate::update` (`0x7D9F10`) | vs Vanilla / vs Phase 3 |
+#### Benchmark 1: `stress_seed_origin.RA3Skirmish` (~7,100–7,800 `UpdateModule`s, ~42,000 collision pairs)
+
+| Configuration | RenderFPS (Avg) | P10 / Min | SimHz (Avg) | `Coll.S3_Narrow` (Main) | `AIUpdate::update` (`0x7D9F10`) | vs Vanilla / vs Phase 3 |
 |---|---:|---:|---:|---:|---:|---:|
 | Pure Vanilla (`F7=OFF, F8=OFF`) | `6.52 FPS` | `5.67 / 5.56` | `3.26 Hz` | `149.7 ms/tick` | `29.0 µs/call` | `1.00×` |
 | + `F7` PathUnlock (`F7=ON, F8=OFF`) | `10.51 FPS` | `9.39 / 9.39` | `5.26 Hz` | `92.3 ms/tick` | `29.5 µs/call` | `1.61×` |
 | + Phase 3 (`54c38ff`, `F7=ON, F8=ON`) | `16.89 FPS` | `15.37 / 15.37` | `8.44 Hz` | `38.8 ms/tick` | `10.6 µs/call` | `2.59×` (`1.00×`) |
 | **+ Phase 4 (`F7=ON, F8=ON`)** | **`23.67 FPS`** | **`22.31 / 22.16`** | **`11.86 Hz`** | **`15.0 ms/tick` (`10.0×` less)** | **`6.3 µs/call` (`4.6×`)** | **`3.63×` (`+40.1%` vs P3)** |
 
-2. **`seed_origin_phase3.RA3Skirmish` (~6,600–7,200 `UpdateModule`s, ~57,000 collision pairs):**
-| Configuration | RenderFPS (Avg) | RenderFPS (P10 / Min) | SimHz (Avg) | `Coll.S3_Narrow` (Main) | `AIUpdate::update` (`0x7D9F10`) | vs Vanilla / vs Phase 3 |
+#### Benchmark 2: `seed_origin_phase3.RA3Skirmish` (~6,600–7,200 `UpdateModule`s, ~57,000 collision pairs)
+
+| Configuration | RenderFPS (Avg) | P10 / Min | SimHz (Avg) | `Coll.S3_Narrow` (Main) | `AIUpdate::update` (`0x7D9F10`) | vs Vanilla / vs Phase 3 |
 |---|---:|---:|---:|---:|---:|---:|
 | Pure Vanilla (`F7=OFF, F8=OFF`) | `9.87 FPS` | `8.88 / 8.88` | `4.94 Hz` | `102.1 ms/tick` | `16.0 µs/call` | `1.00×` |
 | + `F7` PathUnlock (`F7=ON, F8=OFF`) | `8.88 FPS` | `7.77 / 7.77` | `4.44 Hz` | `143.9 ms/tick` | `19.1 µs/call` | `0.90×` |
