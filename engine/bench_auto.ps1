@@ -88,7 +88,7 @@ function Read-SharedLines {
 
 function Parse-CsvRows {
     param([string]$Path)
-    $lines = Read-SharedLines -Path $Path
+    $lines = @(Read-SharedLines -Path $Path)
     if ($lines.Count -lt 2) { return @() }
     $header = $lines[0].Split(",")
     $rows = New-Object System.Collections.Generic.List[hashtable]
@@ -412,7 +412,7 @@ try {
     # Wait for live simulation to start (SimFrame advancing)
     Write-Host "[Wait] Waiting for match simulation to start (timeout ${LoadTimeoutSec}s)..." -ForegroundColor Yellow
     $loadStart = Get-Date
-    $initialRows = Parse-CsvRows -Path $LiveCsv
+    $initialRows = @(Parse-CsvRows -Path $LiveCsv)
     $baselineSimFrame = 0
     if ($initialRows.Count -gt 0) {
         $baselineSimFrame = [int]$initialRows[$initialRows.Count - 1]["SimFrame"]
@@ -423,7 +423,7 @@ try {
         if ($null -ne $launchedProc -and $launchedProc.HasExited) {
             throw "ra3_1.12.game exited while loading savegame (code $($launchedProc.ExitCode))."
         }
-        $rows = Parse-CsvRows -Path $LiveCsv
+        $rows = @(Parse-CsvRows -Path $LiveCsv)
         if ($rows.Count -gt 0) {
             $last = $rows[$rows.Count - 1]
             if ([int]$last["SimFrame"] -gt $baselineSimFrame -and $last["SimHz"] -gt 0) {
@@ -445,7 +445,7 @@ try {
             Write-Host "[Warn] ra3_1.12.game exited early during benchmark." -ForegroundColor Yellow
             break
         }
-        $rows = Parse-CsvRows -Path $LiveCsv
+        $rows = @(Parse-CsvRows -Path $LiveCsv)
         if ($rows.Count -gt 0) {
             $r = $rows[$rows.Count - 1]
             $rep = [int]$r["Report"]

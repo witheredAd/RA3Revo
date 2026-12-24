@@ -140,7 +140,52 @@ constexpr uintptr_t FN_AIBuild_88DFA0              = 0x0088DFA0u;
 constexpr uintptr_t SITE_AIBuild_8C5490            = 0x008D7C58u; // 6 args (ret 0x18)
 constexpr uintptr_t FN_AIBuild_8C5490              = 0x008C5490u;
 constexpr uintptr_t SITE_AIBuild_8D5BB0            = 0x008D7DA2u; // 4 args (ret 0x10)
+constexpr uintptr_t SITE_AIBuild_8D5BB0_2          = 0x008D7DC4u; // 4 args (ret 0x10) — MAIN PlaceScan call site!
 constexpr uintptr_t FN_AIBuild_8D5BB0              = 0x008D5BB0u;
+
+// Inside AIStrategyMgr::update (0x008D1020)
+constexpr uintptr_t SITE_AIStrat_89D720            = 0x008D10C5u; // 0 args
+constexpr uintptr_t FN_AIStrat_89D720              = 0x0089D720u;
+constexpr uintptr_t SITE_AIStrat_8D0300            = 0x008D10D6u; // 2 args (ret 8)
+constexpr uintptr_t FN_AIStrat_8D0300              = 0x008D0300u;
+
+// Inside GameEngine::update (0x00626620) — RenderWait & FXParticles X-Ray!
+constexpr uintptr_t SITE_Eng_RenderWait            = 0x00626625u; // cdecl 0 args
+constexpr uintptr_t FN_Eng_RenderWait              = 0x0099F970u;
+constexpr uintptr_t SITE_Eng_FXParticles           = 0x00626709u; // thiscall 0 args
+constexpr uintptr_t FN_Eng_FXParticles             = 0x006D1B70u;
+
+// Inside CollisionManager::update (0x00999000) — 3-stage SAP + Narrow-Phase
+constexpr uintptr_t FN_Coll_Stage1_Reset           = 0x00998010u; // thiscall 0 args
+constexpr uintptr_t FN_Coll_Stage2_SAP             = 0x00998880u; // thiscall 0 args
+constexpr uintptr_t FN_Coll_Stage3_Narrow          = 0x009980E0u; // thiscall 0 args
+constexpr size_t    OFF_CollMgr_Inner              = 0x28;
+constexpr size_t    OFF_CollInner_Buckets          = 0xAE10;      // 0x493 (1171) buckets
+constexpr size_t    NUM_CollInner_Buckets          = 0x493;
+constexpr size_t    OFF_CollInner_InUpdate         = 0xC06D;
+
+// Object+0x74 Collider interface vtable (0x00C4DAF4)
+constexpr uintptr_t VT_Object_Collider             = 0x00C4DAF4u;
+constexpr uintptr_t VTSLOT_ObjColl_TestNarrow      = 0x00C4DB14u; // +0x20 -> 0x006FD170
+constexpr uintptr_t FN_ObjColl_TestNarrow          = 0x006FD170u;
+constexpr uintptr_t VTSLOT_ObjColl_OnCollide       = 0x00C4DB18u; // +0x24 -> 0x006FD190
+constexpr uintptr_t FN_ObjColl_OnCollide           = 0x006FD190u;
+constexpr uintptr_t FN_Object_IsOverlapping        = 0x006FBE70u; // pure leaf geometry: bool __thiscall(Object* self, Object* other, int mode=2)
+
+// AIUpdateInterface::onCollide (0x007B78D0, #1 CollideModule = 34.2% Wall!) & pure helpers
+constexpr uintptr_t FN_AIUpdate_OnCollide          = 0x007B78D0u;
+constexpr uintptr_t FN_CrushCollide_OnCollide      = 0x007A34E0u;
+constexpr uintptr_t FN_AI_IsMoving                 = 0x00755BD0u; // uint8_t __thiscall(void* ai, uint8_t flag)
+constexpr uintptr_t FN_Obj_GetRelationship         = 0x006FB8D0u; // uint32_t __thiscall(void* objA, void* objB)
+constexpr uintptr_t FN_Obj_GetContainerA           = 0x00716660u; // void* __thiscall(void* obj)
+constexpr uintptr_t FN_Obj_GetTransport            = 0x00744E70u; // void* __thiscall(void* obj)
+constexpr uintptr_t FN_Obj_FindContain             = 0x006FDB00u; // void* __thiscall(void* obj, void* other, uint32_t flag)
+constexpr uintptr_t FN_Obj_GetCrusherLevel         = 0x00716770u; // int8_t __thiscall(void* obj)
+constexpr uintptr_t FN_Obj_GetCrushableLevel       = 0x00716800u; // int8_t __thiscall(void* obj)
+constexpr uintptr_t FN_Obj_Sub75CE20               = 0x0075CE20u; // uint8_t __thiscall(void* selfObj, void* otherObj, uint32_t mode)
+constexpr uintptr_t FN_AI_Sub6EF8A0                = 0x006EF8A0u; // uint8_t __thiscall(void* ai)
+constexpr uintptr_t FN_AI_FindBlockingAhead        = 0x0076CEB0u; // uint32_t __thiscall(void* ai, void* otherObj) — audited 100% pure read-only!
+constexpr uintptr_t FN_AI_HandleCollWithUnit       = 0x00786210u; // uint8_t __thiscall(void* ai, void* selfObj, void* otherObj, uint32_t blockType, uint32_t otherMoving, uint32_t selfPrio, uint32_t otherPrio)
 
 // Predicates
 constexpr uintptr_t FN_ScriptEngine_IsPaused       = 0x005570D0u;

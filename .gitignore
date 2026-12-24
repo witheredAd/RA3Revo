@@ -13,6 +13,7 @@ engine/ra3revo_frames.csv
 benchmarks/*.log
 benchmarks/*.csv
 benchmarks/*.RA3Replay
+benchmarks/*.RA3Skirmish
 
 # Python cache
 __pycache__/

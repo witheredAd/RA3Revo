@@ -49,8 +49,9 @@ public:
             m_workerCtx[i] = {this, i, workerMasks[i]};
             m_threads[i] = CreateThread(nullptr, 128 * 1024, &WorkerPool::threadProc, &m_workerCtx[i], 0, &m_threadIds[i]);
             if (m_threads[i]) {
-                SetThreadAffinityMask(m_threads[i], workerMasks[i]);
-                SetThreadPriority(m_threads[i], THREAD_PRIORITY_ABOVE_NORMAL);
+                // Do NOT hard-pin workers or boost priority on laptops: lets Windows CPPC2 keep
+                // idle cores in C6 sleep and prevents all-core STAPM thermal throttling.
+                SetThreadPriority(m_threads[i], THREAD_PRIORITY_NORMAL);
             }
         }
     }
@@ -135,23 +136,14 @@ private:
     static DWORD WINAPI threadProc(LPVOID param) {
         auto* wc = reinterpret_cast<WorkerCtx*>(param);
         WorkerPool* self = wc->pool;
-        SetThreadAffinityMask(GetCurrentThread(), wc->affinityMask);
 
         uint32_t seenGen = 0;
         while (true) {
-            // Brief spin before sleeping via WaitOnAddress for ultra-low wakeup latency
             uint32_t curGen = self->m_gen.load(std::memory_order_acquire);
-            if (curGen == seenGen) {
-                for (int s = 0; s < 1500; ++s) {
-                    _mm_pause();
-                    curGen = self->m_gen.load(std::memory_order_acquire);
-                    if (curGen != seenGen) break;
-                }
-            }
             while (curGen == seenGen) {
                 if (self->m_stop.load(std::memory_order_acquire)) return 0;
                 uint32_t expected = seenGen;
-                WaitOnAddress(&self->m_gen, &expected, sizeof(expected), 50);
+                WaitOnAddress(&self->m_gen, &expected, sizeof(expected), INFINITE);
                 curGen = self->m_gen.load(std::memory_order_acquire);
             }
             if (self->m_stop.load(std::memory_order_acquire)) return 0;
