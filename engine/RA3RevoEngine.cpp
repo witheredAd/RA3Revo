@@ -3747,14 +3747,8 @@ DWORD WINAPI InitThread(LPVOID) {
     installCall("Player->sub_849940",      ra3::SITE_Player_849940,        ra3::FN_Player_849940,      reinterpret_cast<void*>(&Hook_Player_849940));
     installCall("Player->TeamList2",       ra3::SITE_Player_TeamList2,     ra3::FN_Player_TeamList,    reinterpret_cast<void*>(&Hook_Player_TeamList2));
     installCall("Player->sub_859690",      ra3::SITE_Player_859690,        ra3::FN_Player_859690,      reinterpret_cast<void*>(&Hook_Player_859690));
-    {
-        bool ok = patchJmpSiteE9(ra3::SITE_Player_ShroudShare_Jmp, ra3::FN_Player_ShroudShare, reinterpret_cast<void*>(&Hook_Player_ShroudShare));
-        if (g_logFile) {
-            fprintf(g_logFile, "[HOOK] TailJmp  %-23s site=0x%08X -> %s\n",
-                    "Player->ShroudShare", static_cast<unsigned>(ra3::SITE_Player_ShroudShare_Jmp), ok ? "OK" : "SKIPPED");
-            fflush(g_logFile);
-        }
-    }
+    // Note: SITE_Player_ShroudShare_Jmp (0x00859DFC) intentionally NOT hooked —
+    // RA3BattleNet's NativeDll.dll (pause_base_markers.ixx) patches 0x00859DFD and FailFast-aborts on mismatch.
 
     // TeamList::update internals + SSE2 fast-skip!
     installCall("TeamList->Team(SSE2)",    ra3::SITE_TeamList_TeamUpd,     ra3::FN_Team_Update,        reinterpret_cast<void*>(&Hook_Team_Update));
