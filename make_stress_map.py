@@ -48,114 +48,114 @@ DEFAULT_OUT_DIR = pathlib.Path(
 )
 SOURCE_PREFIX = r"data\maps\official\map_mp_6_feasel1\map_mp_6_feasel1"
 
-# 100% verified vanilla RA3 1.12 object templates (extracted from MapsCampaign.big)
+# 100% verified vanilla RA3 1.12 object templates (lowercase as written by WorldBuilder)
 PLAYER_WAVES: list[tuple[str, str, list[str]]] = [
     (
-        "teamPlayer_1",
+        "Player_1/teamPlayer_1",
         "Player_1_Start",
         [
-            "SovietAntiVehicleVehicleTech3",  # Apocalypse Tank
-            "SovietAntiVehicleVehicleTech3",
-            "SovietAntiVehicleVehicleTech1",  # Hammer Tank
-            "SovietAntiVehicleVehicleTech1",
-            "SovietAntiInfantryVehicle",      # Sickle
-            "SovietAntiInfantryVehicle",
-            "SovietAntiGroundAircraft",       # Twinblade
-            "SovietAntiGroundAircraft",
-            "SovietAntiInfantryInfantry",     # Conscript
-            "SovietAntiInfantryInfantry",
-            "SovietAntiVehicleInfantry",      # Flak Trooper
-            "SovietAntiVehicleInfantry",
+            "sovietantivehiclevehicletech3",  # Apocalypse Tank
+            "sovietantivehiclevehicletech3",
+            "sovietantivehiclevehicletech1",  # Hammer Tank
+            "sovietantivehiclevehicletech1",
+            "sovietantiinfantryvehicle",      # Sickle
+            "sovietantiinfantryvehicle",
+            "sovietantigroundaircraft",       # Twinblade
+            "sovietantigroundaircraft",
+            "sovietantiinfantryinfantry",     # Conscript
+            "sovietantiinfantryinfantry",
+            "sovietantivehicleinfantry",      # Flak Trooper
+            "sovietantivehicleinfantry",
         ],
     ),
     (
-        "teamPlayer_2",
+        "Player_2/teamPlayer_2",
         "Player_2_Start",
         [
-            "AlliedAntiVehicleVehicleTech3",  # Mirage Tank
-            "AlliedAntiVehicleVehicleTech3",
-            "AlliedAntiVehicleVehicleTech1",  # Guardian Tank
-            "AlliedAntiVehicleVehicleTech1",
-            "AlliedAntiInfantryVehicle",      # Riptide ACV (amphibious)
-            "AlliedAntiInfantryVehicle",
-            "AlliedAntiGroundAircraft",       # Vindicator
-            "AlliedAntiGroundAircraft",
-            "AlliedAntiInfantryInfantry",     # Peacekeeper
-            "AlliedAntiInfantryInfantry",
-            "AlliedAntiVehicleInfantry",      # Javelin Soldier
-            "AlliedAntiVehicleInfantry",
+            "alliedantivehiclevehicletech3",  # Mirage Tank
+            "alliedantivehiclevehicletech3",
+            "alliedantivehiclevehicletech1",  # Guardian Tank
+            "alliedantivehiclevehicletech1",
+            "alliedantiinfantryvehicle",      # Riptide ACV (amphibious)
+            "alliedantiinfantryvehicle",
+            "alliedantigroundaircraft",       # Vindicator
+            "alliedantigroundaircraft",
+            "alliedantiinfantryinfantry",     # Peacekeeper
+            "alliedantiinfantryinfantry",
+            "alliedantivehicleinfantry",      # Javelin Soldier
+            "alliedantivehicleinfantry",
         ],
     ),
     (
-        "teamPlayer_3",
+        "Player_3/teamPlayer_3",
         "Player_3_Start",
         [
-            "JapanAntiVehicleVehicleTech3",   # King Oni
-            "JapanAntiVehicleVehicleTech3",
-            "JapanAntiVehicleVehicleTech1",   # Tsunami Tank (amphibious)
-            "JapanAntiVehicleVehicleTech1",
-            "JapanAntiInfantryVehicle",       # Mecha Tengu (amphibious/air)
-            "JapanAntiInfantryVehicle",
-            "SovietAntiGroundAircraft",       # Twinblade
-            "AlliedAntiGroundAircraft",       # Vindicator
-            "JapanAntiInfantryInfantry",      # Imperial Warrior
-            "JapanAntiInfantryInfantry",
-            "JapanAntiVehicleInfantry",       # Tankbuster
-            "JapanAntiVehicleInfantry",
+            "japanantivehiclevehicletech3",   # King Oni
+            "japanantivehiclevehicletech3",
+            "japanantivehiclevehicletech1",   # Tsunami Tank (amphibious)
+            "japanantivehiclevehicletech1",
+            "japanantiinfantryvehicle",       # Mecha Tengu (amphibious/air)
+            "japanantiinfantryvehicle",
+            "sovietantigroundaircraft",       # Twinblade
+            "alliedantigroundaircraft",       # Vindicator
+            "japanantiinfantryinfantry",      # Imperial Warrior
+            "japanantiinfantryinfantry",
+            "japanantivehicleinfantry",       # Tankbuster
+            "japanantivehicleinfantry",
         ],
     ),
     (
-        "teamPlayer_4",
+        "Player_4/teamPlayer_4",
         "Player_4_Start",
         [
-            "SovietAntiVehicleVehicleTech3",
-            "SovietAntiVehicleVehicleTech3",
-            "SovietAntiVehicleVehicleTech1",
-            "SovietAntiVehicleVehicleTech1",
-            "SovietAntiInfantryVehicle",
-            "SovietAntiInfantryVehicle",
-            "SovietAntiGroundAircraft",
-            "SovietAntiGroundAircraft",
-            "SovietAntiInfantryInfantry",
-            "SovietAntiInfantryInfantry",
-            "SovietAntiVehicleInfantry",
-            "SovietAntiVehicleInfantry",
+            "sovietantivehiclevehicletech3",
+            "sovietantivehiclevehicletech3",
+            "sovietantivehiclevehicletech1",
+            "sovietantivehiclevehicletech1",
+            "sovietantiinfantryvehicle",
+            "sovietantiinfantryvehicle",
+            "sovietantigroundaircraft",
+            "sovietantigroundaircraft",
+            "sovietantiinfantryinfantry",
+            "sovietantiinfantryinfantry",
+            "sovietantivehicleinfantry",
+            "sovietantivehicleinfantry",
         ],
     ),
     (
-        "teamPlayer_5",
+        "Player_5/teamPlayer_5",
         "Player_5_Start",
         [
-            "AlliedAntiVehicleVehicleTech3",
-            "AlliedAntiVehicleVehicleTech3",
-            "AlliedAntiVehicleVehicleTech1",
-            "AlliedAntiVehicleVehicleTech1",
-            "AlliedAntiInfantryVehicle",
-            "AlliedAntiInfantryVehicle",
-            "AlliedAntiGroundAircraft",
-            "AlliedAntiGroundAircraft",
-            "AlliedAntiInfantryInfantry",
-            "AlliedAntiInfantryInfantry",
-            "AlliedAntiVehicleInfantry",
-            "AlliedAntiVehicleInfantry",
+            "alliedantivehiclevehicletech3",
+            "alliedantivehiclevehicletech3",
+            "alliedantivehiclevehicletech1",
+            "alliedantivehiclevehicletech1",
+            "alliedantiinfantryvehicle",
+            "alliedantiinfantryvehicle",
+            "alliedantigroundaircraft",
+            "alliedantigroundaircraft",
+            "alliedantiinfantryinfantry",
+            "alliedantiinfantryinfantry",
+            "alliedantivehicleinfantry",
+            "alliedantivehicleinfantry",
         ],
     ),
     (
-        "teamPlayer_6",
+        "Player_6/teamPlayer_6",
         "Player_6_Start",
         [
-            "JapanAntiVehicleVehicleTech3",
-            "JapanAntiVehicleVehicleTech3",
-            "JapanAntiVehicleVehicleTech1",
-            "JapanAntiVehicleVehicleTech1",
-            "JapanAntiInfantryVehicle",
-            "JapanAntiInfantryVehicle",
-            "SovietAntiGroundAircraft",
-            "AlliedAntiGroundAircraft",
-            "JapanAntiInfantryInfantry",
-            "JapanAntiInfantryInfantry",
-            "JapanAntiVehicleInfantry",
-            "JapanAntiVehicleInfantry",
+            "japanantivehiclevehicletech3",
+            "japanantivehiclevehicletech3",
+            "japanantivehiclevehicletech1",
+            "japanantivehiclevehicletech1",
+            "japanantiinfantryvehicle",
+            "japanantiinfantryvehicle",
+            "sovietantigroundaircraft",
+            "alliedantigroundaircraft",
+            "japanantiinfantryinfantry",
+            "japanantiinfantryinfantry",
+            "japanantivehicleinfantry",
+            "japanantivehicleinfantry",
         ],
     ),
 ]
@@ -205,7 +205,8 @@ def ensure_string(ck: CkMpFile, s: str) -> int:
     if s in ck.str_to_id:
         return ck.str_to_id[s]
     next_sid = max(ck.id_to_str.keys(), default=0) + 1
-    ck.strings.append((s, next_sid))
+    # WorldBuilder writes CkMp string table in strictly descending sid order (N, N-1, ..., 1)
+    ck.strings.insert(0, (s, next_sid))
     ck.id_to_str[next_sid] = s
     ck.str_to_id[s] = next_sid
     return next_sid
@@ -325,6 +326,14 @@ def inject_stress_scripts(ck: CkMpFile, wave_interval_sec: int = 5, wave_scale: 
         init_actions.append(
             make_action(
                 ck,
+                128,
+                "PLAYER_SET_MONEY",
+                [pack_param(11, pstr=f"Player_{i}"), pack_param(0, pint=500000)],
+            )
+        )
+        init_actions.append(
+            make_action(
+                ck,
                 487,
                 "PLAYER_SET_BASE_POWER",
                 [pack_param(11, pstr=f"Player_{i}"), pack_param(0, pint=10000)],
@@ -349,10 +358,11 @@ def inject_stress_scripts(ck: CkMpFile, wave_interval_sec: int = 5, wave_scale: 
             ck,
             129,
             "PLAYER_GIVE_MONEY",
-            [pack_param(11, pstr="<All Players>"), pack_param(0, pint=50000)],
-        ),
-        *build_wave_actions(ck, wave_scale=wave_scale),
+            [pack_param(11, pstr=f"Player_{i}"), pack_param(0, pint=50000)],
+        )
+        for i in range(1, 7)
     ]
+    wave_actions.extend(build_wave_actions(ck, wave_scale=wave_scale))
     wave_script = make_script(
         ck,
         "RA3Revo_Wave",
@@ -384,6 +394,10 @@ def verify_map(map_path: pathlib.Path) -> None:
     ck = CkMpFile.from_bytes(raw)
     assert ck.to_bytes() == raw, "CkMp round-trip mismatch!"
 
+    # Verify strictly descending string table order (required by RA3 DataChunkInput)
+    sids = [sid for _, sid in ck.strings]
+    assert sids == sorted(sids, reverse=True), "String table must be strictly descending!"
+    print(f"  Verified string table: {len(ck.strings)} entries, strictly descending ({sids[0]}..{sids[-1]})")
     psl = ck.get_chunk("PlayerScriptsList")
     slists = parse_subchunks(psl.data)
     p0_scripts = parse_subchunks(slists[0].data)
