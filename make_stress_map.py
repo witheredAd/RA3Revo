@@ -47,6 +47,12 @@ def _detect_default_big() -> pathlib.Path:
     ra3_dir = os.environ.get("RA3_DIR")
     if ra3_dir:
         return pathlib.Path(ra3_dir) / "Data" / "MapsMultiplayer.big"
+    for candidate in (
+        pathlib.Path(r"D:\Electronic Arts\Red Alert 3\Data\MapsMultiplayer.big"),
+        pathlib.Path(r"C:\Program Files (x86)\Electronic Arts\Red Alert 3\Data\MapsMultiplayer.big"),
+    ):
+        if candidate.exists():
+            return candidate
     return pathlib.Path(r"C:\Program Files (x86)\Electronic Arts\Red Alert 3\Data\MapsMultiplayer.big")
 
 
@@ -322,7 +328,12 @@ def build_wave_actions(ck: CkMpFile, wave_scale: int = 1) -> list[Chunk]:
     return acts
 
 
-def inject_stress_scripts(ck: CkMpFile, wave_interval_sec: int = 5, wave_scale: int = 1) -> None:
+def inject_stress_scripts(
+    ck: CkMpFile,
+    wave_interval_sec: int = 5,
+    wave_scale: int = 1,
+    ai_bench: bool = False,
+) -> None:
     # 1. One-shot initialization script
     init_actions: list[Chunk] = [
         make_action(ck, 183, "MAP_REVEAL_ALL_PERM", [pack_param(11, pstr="<All Players>")]),
@@ -350,8 +361,9 @@ def inject_stress_scripts(ck: CkMpFile, wave_interval_sec: int = 5, wave_scale: 
                 [pack_param(11, pstr=f"Player_{i}"), pack_param(0, pint=10000)],
             )
         )
-    # Immediate opening clash wave
-    init_actions.extend(build_wave_actions(ck, wave_scale=wave_scale))
+    # Immediate opening clash wave (skipped in --ai-bench so all armies & teams are real AI-built!)
+    if not ai_bench and wave_scale > 0:
+        init_actions.extend(build_wave_actions(ck, wave_scale=wave_scale))
 
     init_script = make_script(
         ck,
@@ -360,20 +372,26 @@ def inject_stress_scripts(ck: CkMpFile, wave_interval_sec: int = 5, wave_scale: 
         is_active=True,
         is_one_shot=True,
         delay_eval_sec=0,
-        comment="RA3Revo StressBench init: reveal map, 500k cash, +10k power, opening wave",
+        comment=(
+            "RA3Revo AIBench init: reveal map, 500k cash, +10k power (zero script units)"
+            if ai_bench
+            else "RA3Revo StressBench init: reveal map, 500k cash, +10k power, opening wave"
+        ),
     )
 
-    # 2. Periodic reinforcement & hunt wave script
+    # 2. Periodic reinforcement / cash script
+    cash_grant = 100000 if ai_bench else 50000
     wave_actions: list[Chunk] = [
         make_action(
             ck,
             129,
             "PLAYER_GIVE_MONEY",
-            [pack_param(11, pstr=f"Player_{i}"), pack_param(0, pint=50000)],
+            [pack_param(11, pstr=f"Player_{i}"), pack_param(0, pint=cash_grant)],
         )
         for i in range(1, 7)
     ]
-    wave_actions.extend(build_wave_actions(ck, wave_scale=wave_scale))
+    if not ai_bench and wave_scale > 0:
+        wave_actions.extend(build_wave_actions(ck, wave_scale=wave_scale))
     wave_script = make_script(
         ck,
         "RA3Revo_Wave",
@@ -381,7 +399,11 @@ def inject_stress_scripts(ck: CkMpFile, wave_interval_sec: int = 5, wave_scale: 
         is_active=True,
         is_one_shot=False,
         delay_eval_sec=wave_interval_sec,
-        comment=f"RA3Revo StressBench periodic wave every {wave_interval_sec}s",
+        comment=(
+            f"RA3Revo AIBench cash refill every {wave_interval_sec}s"
+            if ai_bench
+            else f"RA3Revo StressBench periodic wave every {wave_interval_sec}s"
+        ),
     )
 
     # Attach both scripts into Player 0 (Neutral) ScriptList inside PlayerScriptsList
@@ -432,12 +454,18 @@ def verify_map(map_path: pathlib.Path) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Generate RA3Revo_StressBench vanilla 6P stress map.")
+    ap = argparse.ArgumentParser(description="Generate RA3Revo vanilla 6P stress / AI-bench maps.")
     ap.add_argument("--big", type=pathlib.Path, default=DEFAULT_BIG)
-    ap.add_argument("--out-dir", type=pathlib.Path, default=DEFAULT_OUT_DIR)
-    ap.add_argument("--wave-interval", type=int, default=5, help="Seconds between 72-unit waves (default 5)")
+    ap.add_argument("--out-dir", type=pathlib.Path, default=None)
+    ap.add_argument("--ai-bench", action="store_true", help="Generate RA3Revo_AIBench (unlimited cash/power, zero script units -> pure AI BuildMgr + Team::Micro stress)")
+    ap.add_argument("--wave-interval", type=int, default=None, help="Seconds between waves/refills (default 5, or 10 for --ai-bench)")
     ap.add_argument("--wave-scale", type=int, default=1, help="Multiplier for units per wave (default 1 = 72 units)")
     args = ap.parse_args()
+
+    if args.out_dir is None:
+        args.out_dir = DEFAULT_OUT_DIR.parent / ("RA3Revo_AIBench" if args.ai_bench else "RA3Revo_StressBench")
+    if args.wave_interval is None:
+        args.wave_interval = 10 if args.ai_bench else 5
 
     t0 = time.time()
     map_entry = f"{SOURCE_PREFIX}.map"
@@ -451,8 +479,11 @@ def main() -> None:
     ck = CkMpFile.from_bytes(raw_ckmp)
     print(f"      Base map unpacked: {len(raw_ckmp):,} bytes, {len(ck.strings)} strings, {len(ck.chunks)} chunks")
 
-    print(f"[2/4] Injecting native vanilla RA3 stress scripts (interval={args.wave_interval}s, scale={args.wave_scale}x = {72 * args.wave_scale} units/wave) ...")
-    inject_stress_scripts(ck, wave_interval_sec=args.wave_interval, wave_scale=args.wave_scale)
+    if args.ai_bench:
+        print(f"[2/4] Injecting native vanilla RA3 AIBench scripts (cash refill every {args.wave_interval}s, zero script units) ...")
+    else:
+        print(f"[2/4] Injecting native vanilla RA3 stress scripts (interval={args.wave_interval}s, scale={args.wave_scale}x = {72 * args.wave_scale} units/wave) ...")
+    inject_stress_scripts(ck, wave_interval_sec=args.wave_interval, wave_scale=args.wave_scale, ai_bench=args.ai_bench)
 
     print("[3/4] Serializing & RefPack-compressing map + preview TGA assets ...")
     out_dir: pathlib.Path = args.out_dir
