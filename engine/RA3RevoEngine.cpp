@@ -398,6 +398,7 @@ uint64_t g_verify690680Chk   = 0;
 uint64_t g_verify69C160Chk   = 0;
 uint64_t g_verifyB4FastChk   = 0;
 uint64_t g_verifyStratTgtChk = 0;
+uint64_t g_verifyBldScoreChk = 0;
 uint32_t g_verifyMismatchLogs = 0;
 
 // 1-slot handoff from Hook_69C160_ShortCircuit -> Hook_690680_BoolOnly (avoids duplicate scan!)
@@ -2205,6 +2206,386 @@ void __fastcall Hook_Strat_8C8E60(void* self, void*) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Phase 5B: 100% Bit-Exact Per-Tick Enemy Composition Cache for AIBuildMgr (0x008939C0)
+//   Vanilla 0x008C4FB0 calls 0x008939C0 once per buildable template in queue; EVERY call
+//   re-walks every enemy player's 0x0D & 0x2E RB-trees and locks global 0xCD8D80 thousands of times,
+//   even though myArmyComp, enemyUnitsComp, and enemyStructsComp are 100% template-independent!
+//   Here:
+//     1. Lock-free Per-Tick PlayerUnitCache (0x0D units + pre-aggregated 0x2E struct histograms)
+//        shared across ALL 5-7 AI players (ZERO 0xCD8D80 mutex locks!).
+//     2. Per-Tick SkirmishCompCache builds myArmyComp + enemyUnitsComp + enemyStructsComp ONCE per
+//        AI player, reused across all templates scored this tick, and destroyed at end of TheAI::update!
+// ---------------------------------------------------------------------------
+struct Ra3UnitComp {
+    uint32_t  pad0;
+    uintptr_t left;
+    uintptr_t right;
+    uintptr_t root;
+    uint32_t  color;
+    uint32_t  size;
+
+    void init() {
+        pad0 = 0;
+        uintptr_t sent = reinterpret_cast<uintptr_t>(&left);
+        left = sent;
+        right = sent;
+        root = 0;
+        color = 0;
+        size = 0;
+    }
+    void destroy() {
+        if (root) {
+            reinterpret_cast<void(__thiscall*)(void*, uintptr_t)>(0x005C7050u)(this, root);
+        }
+        init();
+    }
+    void addId(uint32_t tid, uint32_t count) {
+        auto fnOpIdx = reinterpret_cast<uint32_t*(__thiscall*)(void*, const uint32_t*)>(0x0053CB30u);
+        uint32_t* slot = fnOpIdx(this, &tid);
+        *slot += count;
+    }
+};
+
+struct CachedPlayerUnit {
+    uint32_t tmplId;
+    float    x;
+    float    y;
+};
+struct CachedPlayerStructHist {
+    uint32_t tmplId;
+    uint32_t count;
+};
+struct PlayerCompSnap {
+    int32_t  playerId;
+    uint32_t unitOff;
+    uint32_t unitCnt;
+    uint32_t structOff;
+    uint32_t structCnt;
+    uint32_t gen;
+};
+
+constexpr uint32_t MAX_PL_UNIT_CACHE   = 32768;
+constexpr uint32_t MAX_PL_STRUCT_HIST  = 4096;
+constexpr uint32_t MAX_PL_CACHE_SLOTS  = 32;
+
+CachedPlayerUnit       g_plUnits[MAX_PL_UNIT_CACHE];
+uint32_t               g_plUnitCnt = 0;
+CachedPlayerStructHist g_plStructs[MAX_PL_STRUCT_HIST];
+uint32_t               g_plStructCnt = 0;
+PlayerCompSnap         g_plSnaps[MAX_PL_CACHE_SLOTS]{};
+uint32_t               g_plSnapCount = 0;
+uint32_t               g_plSnapGen   = 1;
+bool                   g_plSnapOverflow = false;
+
+struct SkirmishCompEntry {
+    uintptr_t   skirmishAI;
+    bool        valid;
+    Ra3UnitComp myArmy;
+    Ra3UnitComp enemyUnits;
+    Ra3UnitComp enemyStructs;
+};
+constexpr uint32_t MAX_SKIRMISH_COMPS = 16;
+SkirmishCompEntry g_skirmishComps[MAX_SKIRMISH_COMPS]{};
+uint32_t          g_skirmishCompCount = 0;
+
+inline void clearBldScoreCaches() {
+    for (uint32_t i = 0; i < g_skirmishCompCount; ++i) {
+        if (g_skirmishComps[i].valid) {
+            g_skirmishComps[i].myArmy.destroy();
+            g_skirmishComps[i].enemyUnits.destroy();
+            g_skirmishComps[i].enemyStructs.destroy();
+            g_skirmishComps[i].valid = false;
+        }
+    }
+    g_skirmishCompCount = 0;
+    g_plUnitCnt = 0;
+    g_plStructCnt = 0;
+    g_plSnapCount = 0;
+    g_plSnapOverflow = false;
+    g_plSnapGen++;
+    if (g_plSnapGen == 0) g_plSnapGen = 1;
+}
+
+inline uint32_t readTmplId(uintptr_t tmpl) {
+    uintptr_t p14 = *reinterpret_cast<uintptr_t*>(tmpl + 0x14);
+    uintptr_t p0  = *reinterpret_cast<uintptr_t*>(p14);
+    return *reinterpret_cast<uint32_t*>(p0 + 4);
+}
+
+static const PlayerCompSnap* getOrBuildPlayerCompSnap(int32_t playerId) {
+    for (uint32_t i = 0; i < g_plSnapCount; ++i) {
+        if (g_plSnaps[i].playerId == playerId && g_plSnaps[i].gen == g_plSnapGen) {
+            return &g_plSnaps[i];
+        }
+    }
+    if (g_plSnapCount >= MAX_PL_CACHE_SLOTS) {
+        g_plSnapOverflow = true;
+        return nullptr;
+    }
+
+    uintptr_t partMgr   = *reinterpret_cast<uintptr_t*>(0x00CD8D08u);
+    uintptr_t gameLogic = *reinterpret_cast<uintptr_t*>(ra3::PTR_TheGameLogic);
+    if (!partMgr || !gameLogic) return nullptr;
+
+    auto fnGetSet = reinterpret_cast<uintptr_t(__thiscall*)(void*, int32_t, uint32_t)>(0x004E02A0u);
+    auto fnNextNd = reinterpret_cast<uintptr_t(__cdecl*)(uintptr_t)>(0x00B74A10u);
+
+    uint32_t uStart = g_plUnitCnt;
+    uintptr_t uSet = fnGetSet(reinterpret_cast<void*>(partMgr), playerId, 0x0Du);
+    if (uSet) {
+        uintptr_t sent = uSet + 4;
+        uintptr_t node = *reinterpret_cast<uintptr_t*>(uSet + 8);
+        while (node && node != sent) {
+            uint32_t objId = *reinterpret_cast<uint32_t*>(node + 0x10);
+            if (objId) {
+                uintptr_t obj = lookupGameLogicObjectMT(gameLogic, objId);
+                if (obj && (*reinterpret_cast<uint8_t*>(obj + 0x471) & 1u) == 0) {
+                    uintptr_t tmpl = *reinterpret_cast<uintptr_t*>(obj + 0x04);
+                    if (tmpl) {
+                        if (g_plUnitCnt < MAX_PL_UNIT_CACHE) {
+                            CachedPlayerUnit& cu = g_plUnits[g_plUnitCnt++];
+                            cu.tmplId = readTmplId(tmpl);
+                            cu.x = *reinterpret_cast<const float*>(obj + 0x38);
+                            cu.y = *reinterpret_cast<const float*>(obj + 0x3C);
+                        } else {
+                            g_plSnapOverflow = true;
+                        }
+                    }
+                }
+            }
+            node = fnNextNd(node);
+        }
+    }
+
+    uint32_t sStart = g_plStructCnt;
+    uintptr_t sSet = fnGetSet(reinterpret_cast<void*>(partMgr), playerId, 0x2Eu);
+    if (sSet) {
+        uintptr_t sent = sSet + 4;
+        uintptr_t node = *reinterpret_cast<uintptr_t*>(sSet + 8);
+        while (node && node != sent) {
+            uint32_t objId = *reinterpret_cast<uint32_t*>(node + 0x10);
+            if (objId) {
+                uintptr_t obj = lookupGameLogicObjectMT(gameLogic, objId);
+                if (obj) {
+                    uintptr_t tmpl = *reinterpret_cast<uintptr_t*>(obj + 0x04);
+                    if (tmpl) {
+                        uint32_t tid = readTmplId(tmpl);
+                        bool found = false;
+                        for (uint32_t k = sStart; k < g_plStructCnt; ++k) {
+                            if (g_plStructs[k].tmplId == tid) {
+                                g_plStructs[k].count++;
+                                found = true;
+                                break;
+                            }
+                        }
+                        if (!found) {
+                            if (g_plStructCnt < MAX_PL_STRUCT_HIST) {
+                                g_plStructs[g_plStructCnt++] = CachedPlayerStructHist{tid, 1u};
+                            } else {
+                                g_plSnapOverflow = true;
+                            }
+                        }
+                    }
+                }
+            }
+            node = fnNextNd(node);
+        }
+    }
+
+    PlayerCompSnap& snap = g_plSnaps[g_plSnapCount++];
+    snap.playerId  = playerId;
+    snap.unitOff   = uStart;
+    snap.unitCnt   = g_plUnitCnt - uStart;
+    snap.structOff = sStart;
+    snap.structCnt = g_plStructCnt - sStart;
+    snap.gen       = g_plSnapGen;
+    return &snap;
+}
+
+static SkirmishCompEntry* getOrBuildSkirmishComp(uintptr_t skirmishAI) {
+    for (uint32_t i = 0; i < g_skirmishCompCount; ++i) {
+        if (g_skirmishComps[i].skirmishAI == skirmishAI && g_skirmishComps[i].valid) {
+            return &g_skirmishComps[i];
+        }
+    }
+    if (g_skirmishCompCount >= MAX_SKIRMISH_COMPS) return nullptr;
+
+    uintptr_t ownerPl = *reinterpret_cast<uintptr_t*>(skirmishAI + 0x8A8);
+    if (!ownerPl) return nullptr;
+    uintptr_t armyInfo = *reinterpret_cast<uintptr_t*>(ownerPl + 0x38);
+    if (!armyInfo) return nullptr;
+    uintptr_t tgtMgr = *reinterpret_cast<uintptr_t*>(skirmishAI + 0x6F8);
+    if (!tgtMgr) return nullptr;
+    uintptr_t zoneData = *reinterpret_cast<uintptr_t*>(tgtMgr + 0x34);
+    if (!zoneData) return nullptr;
+
+    SkirmishCompEntry& e = g_skirmishComps[g_skirmishCompCount];
+    e.skirmishAI = skirmishAI;
+    e.myArmy.init();
+    e.enemyUnits.init();
+    e.enemyStructs.init();
+    e.valid = true;
+    g_skirmishCompCount++;
+
+    // 1. Copy own army composition once (matches 0x893A30)
+    reinterpret_cast<void(__cdecl*)(void*, const void*)>(0x0086D610u)(
+        &e.myArmy, reinterpret_cast<const void*>(armyInfo + 8));
+
+    // 2. Build enemyUnits + enemyStructs once across all enemy players (lock-free!)
+    uint32_t enemyMask = *reinterpret_cast<uint32_t*>(zoneData + 0x2C);
+    uintptr_t playerList = *reinterpret_cast<uintptr_t*>(ra3::PTR_ThePlayerList);
+    if (enemyMask && playerList) {
+        auto fnNextPl   = reinterpret_cast<uintptr_t(__thiscall*)(void*, uint32_t*)>(0x00839120u);
+        auto fnFindBase = reinterpret_cast<void*(__thiscall*)(void*, void*, const float*)>(0x00893320u);
+        auto fnBasePos  = reinterpret_cast<const float*(__thiscall*)(void*)>(0x00892E50u);
+
+        uintptr_t aiDataPtr = *reinterpret_cast<uintptr_t*>(skirmishAI + 0x8B0);
+        uintptr_t aiData    = aiDataPtr ? *reinterpret_cast<uintptr_t*>(aiDataPtr) : 0;
+        void* baseFilter    = aiData ? *reinterpret_cast<void**>(aiData + 0x17C) : nullptr;
+        float threatRad     = aiData ? *reinterpret_cast<const float*>(aiData + 0x38) : 0.0f;
+        float threatRadSq   = threatRad * threatRad;
+        uint32_t threatWt   = aiData ? *reinterpret_cast<uint32_t*>(aiData + 0x3C) : 1u;
+
+        while (enemyMask != 0) {
+            uintptr_t ep = fnNextPl(reinterpret_cast<void*>(playerList), &enemyMask);
+            if (!ep) break;
+            int32_t epId = *reinterpret_cast<int32_t*>(ep + 0x20);
+            const PlayerCompSnap* snap = getOrBuildPlayerCompSnap(epId);
+            if (!snap || g_plSnapOverflow) {
+                e.myArmy.destroy();
+                e.enemyUnits.destroy();
+                e.enemyStructs.destroy();
+                e.valid = false;
+                g_skirmishCompCount--;
+                return nullptr;
+            }
+            for (uint32_t u = 0; u < snap->unitCnt; ++u) {
+                const CachedPlayerUnit& cu = g_plUnits[snap->unitOff + u];
+                uint32_t wt = 1u;
+                float pos[3] = {cu.x, cu.y, 0.0f};
+                void* nearBase = fnFindBase(reinterpret_cast<void*>(skirmishAI + 0x458), baseFilter, pos);
+                if (nearBase) {
+                    const float* bp = fnBasePos(nearBase);
+                    float dy = cu.y - bp[1];
+                    float dx = cu.x - bp[0];
+                    float d2 = (dy * dy) + (dx * dx);
+                    if (threatRadSq > d2) wt = threatWt;
+                }
+                e.enemyUnits.addId(cu.tmplId, wt);
+            }
+            for (uint32_t s = 0; s < snap->structCnt; ++s) {
+                const CachedPlayerStructHist& sh = g_plStructs[snap->structOff + s];
+                e.enemyStructs.addId(sh.tmplId, sh.count);
+            }
+        }
+    }
+    return &e;
+}
+
+using FnBldScore8939C0 = float(__thiscall*)(void*, void*, void*, float*);
+using Fn86EEF0 = float(__cdecl*)(const void*, const void*, float, const void*, const void*, float);
+
+float __fastcall Hook_BldScore_8939C0(void* self, void*, void* tmplPtr, void* skirmishAIPtr, float* outBaseRatio) {
+    if (!g_multiCoreEnabled.load(std::memory_order_relaxed) || !tmplPtr || !skirmishAIPtr || !outBaseRatio) {
+        return reinterpret_cast<FnBldScore8939C0>(0x008939C0u)(self, tmplPtr, skirmishAIPtr, outBaseRatio);
+    }
+
+    uintptr_t skirmishAI = reinterpret_cast<uintptr_t>(skirmishAIPtr);
+    uintptr_t ownerPl = *reinterpret_cast<uintptr_t*>(skirmishAI + 0x8A8);
+    if (!ownerPl || !*reinterpret_cast<uintptr_t*>(ownerPl + 0x38)) return 0.0f;
+    uintptr_t tgtMgr = *reinterpret_cast<uintptr_t*>(skirmishAI + 0x6F8);
+    if (!tgtMgr || !*reinterpret_cast<uintptr_t*>(tgtMgr + 0x34)) return 0.0f;
+
+    float savedBaseIn = *outBaseRatio;
+    SkirmishCompEntry* comp = getOrBuildSkirmishComp(skirmishAI);
+    if (!comp) {
+        return reinterpret_cast<FnBldScore8939C0>(0x008939C0u)(self, tmplPtr, skirmishAIPtr, outBaseRatio);
+    }
+
+    uintptr_t aiDataPtr = *reinterpret_cast<uintptr_t*>(skirmishAI + 0x8B0);
+    uintptr_t aiData    = *reinterpret_cast<uintptr_t*>(aiDataPtr);
+    float wCost       = *reinterpret_cast<const float*>(aiData + 0x24);
+    float wTime       = *reinterpret_cast<const float*>(aiData + 0x28);
+    float wDef        = *reinterpret_cast<const float*>(aiData + 0x2C);
+    float wOff        = *reinterpret_cast<const float*>(aiData + 0x30);
+    float structScale = *reinterpret_cast<const float*>(aiData + 0x34);
+
+    float defScale = reinterpret_cast<float(__thiscall*)(void*, void*)>(0x008865B0u)(skirmishAIPtr, tmplPtr);
+    float offScale = reinterpret_cast<float(__thiscall*)(void*, void*)>(0x00886640u)(skirmishAIPtr, tmplPtr);
+    int32_t iCost  = reinterpret_cast<int32_t(__thiscall*)(void*, void*, uint32_t, int32_t)>(0x007DF7E0u)(
+        tmplPtr, reinterpret_cast<void*>(ownerPl), 0u, -1);
+    int32_t iTime  = reinterpret_cast<int32_t(__thiscall*)(void*, void*, uint32_t, int32_t, uint32_t)>(0x007E2E90u)(
+        tmplPtr, reinterpret_cast<void*>(ownerPl), 0u, -1, 1u);
+
+    float costTimeFactor = *reinterpret_cast<const float*>(0x00BE6200u); // 1.0f
+    float fCost = static_cast<float>(iCost);
+    float fTime = static_cast<float>(iTime);
+    if (wCost > 0.0f && fCost > 0.0f && fTime > 0.0f) {
+        float cTerm = (*reinterpret_cast<const float*>(0x00C5DD38u) / fCost) * (costTimeFactor - wTime);
+        float tTerm = (*reinterpret_cast<const float*>(0x00C5DD3Cu) / fTime) * wTime;
+        costTimeFactor = (cTerm + tTerm) * wCost + (costTimeFactor - wCost);
+    }
+
+    float offWeight = (costTimeFactor * offScale) * wOff;
+    float defWeight = (costTimeFactor * defScale) * wDef;
+
+    auto fn86EEF0 = reinterpret_cast<Fn86EEF0>(0x0086EEF0u);
+    const void* emptyComp = reinterpret_cast<const void*>(0x00CB1E68u);
+    float maxCap = *reinterpret_cast<const float*>(0x00C5DD48u);
+    float eps    = *reinterpret_cast<const float*>(0x00BE8B30u);
+
+    if (*outBaseRatio <= 0.0f) {
+        float bDef = fn86EEF0(&comp->myArmy, emptyComp, defWeight, &comp->enemyUnits, &comp->enemyStructs, structScale);
+        float bOff = fn86EEF0(&comp->enemyUnits, &comp->enemyStructs, structScale, &comp->myArmy, emptyComp, offWeight);
+        float bRat = maxCap;
+        if (bDef > 0.0f) {
+            float q = bOff / bDef;
+            bRat = (maxCap > q) ? q : maxCap;
+        }
+        *outBaseRatio = bRat;
+    }
+
+    Ra3UnitComp candComp;
+    candComp.init();
+    candComp.addId(readTmplId(reinterpret_cast<uintptr_t>(tmplPtr)), 1u);
+
+    float cDef = fn86EEF0(&comp->myArmy, &candComp, defWeight, &comp->enemyUnits, &comp->enemyStructs, structScale);
+    float cOff = fn86EEF0(&comp->enemyUnits, &comp->enemyStructs, structScale, &comp->myArmy, &candComp, offWeight);
+    candComp.destroy();
+
+    float res = maxCap;
+    if (cDef > 0.0f) {
+        float q = cOff / cDef;
+        res = (maxCap > q) ? q : maxCap;
+    }
+    if (*outBaseRatio > eps) {
+        res = res / *outBaseRatio;
+    }
+
+    if (g_verifyEnabled) {
+        float vanBase = savedBaseIn;
+        float vanRes  = reinterpret_cast<FnBldScore8939C0>(0x008939C0u)(self, tmplPtr, skirmishAIPtr, &vanBase);
+        uint32_t optBits = 0, vanBits = 0, optBaseBits = 0, vanBaseBits = 0;
+        std::memcpy(&optBits, &res, 4);
+        std::memcpy(&vanBits, &vanRes, 4);
+        std::memcpy(&optBaseBits, outBaseRatio, 4);
+        std::memcpy(&vanBaseBits, &vanBase, 4);
+        g_verifyChecks++;
+        g_verifyBldScoreChk++;
+        if (optBits != vanBits || optBaseBits != vanBaseBits) {
+            g_verifyMismatches++;
+            if (g_logFile && g_verifyMismatchLogs < 32) {
+                g_verifyMismatchLogs++;
+                fprintf(g_logFile, "[VERIFY-MISMATCH] BldScore8939C0 res=%.6f/%.6f (0x%08X/0x%08X) base=%.6f/%.6f\n",
+                        res, vanRes, optBits, vanBits, *outBaseRatio, vanBase);
+                fflush(g_logFile);
+            }
+        }
+    }
+    return res;
+}
+
 void __cdecl Hook_Eng_RenderWait() {
     int64_t t0 = qpcNow();
     reinterpret_cast<FnVoidCdecl>(ra3::FN_Eng_RenderWait)();
@@ -2934,7 +3315,7 @@ void flushProfilerReport(int64_t nowQpc, uint64_t nowRdtsc) {
             }
         }
         if (g_verifyEnabled) {
-            fprintf(g_logFile, "[VERIFY] TotalChecks=%llu | Mismatches=%llu | Benign470=%llu | (AiSkip=%llu, Dir786=%llu, Crush=%llu, Squad=%llu, Team=%llu, Stage1=%llu, P690680=%llu, P69C160=%llu, StratTgt=%llu)\n",
+            fprintf(g_logFile, "[VERIFY] TotalChecks=%llu | Mismatches=%llu | Benign470=%llu | (AiSkip=%llu, Dir786=%llu, Crush=%llu, Squad=%llu, Team=%llu, Stage1=%llu, P690680=%llu, P69C160=%llu, StratTgt=%llu, BldScore=%llu)\n",
                     static_cast<unsigned long long>(g_verifyChecks),
                     static_cast<unsigned long long>(g_verifyMismatches),
                     static_cast<unsigned long long>(g_verifyBenign470),
@@ -2946,7 +3327,8 @@ void flushProfilerReport(int64_t nowQpc, uint64_t nowRdtsc) {
                     static_cast<unsigned long long>(g_verifyS1Chk),
                     static_cast<unsigned long long>(g_verify690680Chk),
                     static_cast<unsigned long long>(g_verify69C160Chk),
-                    static_cast<unsigned long long>(g_verifyStratTgtChk));
+                    static_cast<unsigned long long>(g_verifyStratTgtChk),
+                    static_cast<unsigned long long>(g_verifyBldScoreChk));
         }
 
         if (g_xrayEnabled && g_rdtscToMs > 0.0) {
@@ -3887,10 +4269,12 @@ void __fastcall Hook_ShroudUpdate(void* self, void*) {
 void __fastcall Hook_TheAIUpdate(void* self, void*) {
     g_curPlayerSlot = 0;
     resetZoneCandCache();
+    clearBldScoreCaches();
     int64_t t0 = qpcNow();
     runParallelAIPrePass();
     g_origTheAIUpdate(self);
     g_prePass.count = 0;
+    clearBldScoreCaches();
     recordSample(B_THE_AI, qpcNow() - t0);
 }
 
@@ -4112,6 +4496,8 @@ DWORD WINAPI InitThread(LPVOID) {
     installCall("AIBuild->sub_8A3480",     ra3::SITE_AIBuild_8A3480,       ra3::FN_AIBuild_8A3480,     reinterpret_cast<void*>(&Hook_AIBuild_8A3480));
     installCall("AIBuild->sub_894D10",     ra3::SITE_AIBuild_894D10,       ra3::FN_AIBuild_894D10,     reinterpret_cast<void*>(&Hook_AIBuild_894D10));
     installCall("AIBuild->sub_8C4FB0",     ra3::SITE_AIBuild_8C4FB0,       ra3::FN_AIBuild_8C4FB0,     reinterpret_cast<void*>(&Hook_AIBuild_8C4FB0));
+    installCall("AIBuild->Score1(8939C0)", 0x008C5086u,                    0x008939C0u,                reinterpret_cast<void*>(&Hook_BldScore_8939C0));
+    installCall("AIBuild->Score2(8939C0)", 0x008C513Fu,                    0x008939C0u,                reinterpret_cast<void*>(&Hook_BldScore_8939C0));
     installCall("AIBuild->sub_88DFA0",     ra3::SITE_AIBuild_88DFA0,       ra3::FN_AIBuild_88DFA0,     reinterpret_cast<void*>(&Hook_AIBuild_88DFA0));
     installCall("AIBuild->sub_8C5490",     ra3::SITE_AIBuild_8C5490,       ra3::FN_AIBuild_8C5490,     reinterpret_cast<void*>(&Hook_AIBuild_8C5490));
     installCall("AIBuild->PlaceScan1",     ra3::SITE_AIBuild_8D5BB0,       ra3::FN_AIBuild_8D5BB0,     reinterpret_cast<void*>(&Hook_AIBuild_8D5BB0));
