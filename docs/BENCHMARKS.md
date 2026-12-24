@@ -71,3 +71,12 @@ Setting `RA3REVO_STRESS_TOGGLE=1` automatically toggles `F8` every 3 simulation 
   ```
 - **Mode B — Corona Mod Attach (`-AttachOnly`)**: Waits for an already-running `ra3_1.12.game` launched by CoronaLauncher, injects, and captures N seconds without closing the game.
 - **Mode C — Offline A/B Compare (`-ReportOnly ... -CompareWith ...`)**: Compares two archived CSVs and prints FPS, SimHz, and subsystem `%Wall` deltas.
+
+---
+
+## 5. Stress-Test Map Generator (`make_stress_map.py`)
+
+`make_stress_map.py` (backed by `ra3_map_io.py` for lossless RA3 `RefPack` / `CkMp` chunk I/O) generates **`RA3Revo_StressBench`**, a 100% native-script vanilla 6-player stress-test map with zero Lua or mod-asset dependencies:
+- Grants all 6 players unlimited economy/power
+- Periodically spawns heavy mixed combat waves with `TEAM_HUNT`
+- Saturates RA3's engine (`15,000–20,000+ UpdateModule`s and `40,000–60,000+` collision pairs) within ~30–60 seconds so anyone can create reproducible late-game stress savegames.

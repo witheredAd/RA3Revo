@@ -4,7 +4,7 @@
 
 # RA3Revo
 
-**Deterministic multi-core engine accelerator, real-time profiler, and `.map` toolkit for Command & Conquer: Red Alert 3 (`ra3_1.12.game`).**
+**Deterministic multi-core engine accelerator and real-time profiler for Command & Conquer: Red Alert 3 (`ra3_1.12.game`).**
 
 Late-game Red Alert 3 (especially heavy PVE custom maps and Corona Mod) collapses to single-digit FPS on modern CPUs because the 2008 single-threaded engine spends >75% of every simulation tick inside collision callbacks, redundant `AIGroup` rebuilds, and cell-passability scans. **RA3Revo** eliminates that waste and offloads collision work across **5 CPU cores** while preserving **100% bit-exact simulation determinism**.
 
@@ -64,8 +64,7 @@ This builds `engine\RA3RevoEngine.dll` and `engine\ra3revo_inject.exe`.
 | Document | Audience | Contents |
 |---|---|---|
 | **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Engine modders & reviewers | Reverse-engineered hooks, 5-core collision pipeline, `AIGroup`/`0x69D240` equivalence proofs, thread-safety & determinism audit |
-| **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)** | Developers & testers | Full 4-way benchmark tables, automated determinism self-test (`test_determinism.ps1`), toggle stress-testing, and `bench_auto.ps1` usage |
-| **[docs/MAP_TOOLKIT.md](docs/MAP_TOOLKIT.md)** | Map makers | `.map` RefPack I/O (`ra3_map_io.py`), Lua 4.0 map patcher (`patch_map.py`), and stress map generator (`make_stress_map.py`) |
+| **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)** | Developers & testers | Full 4-way benchmark tables, automated determinism self-test (`test_determinism.ps1`), toggle stress-testing, `bench_auto.ps1`, and stress-map generator |
 
 ---
 
@@ -79,10 +78,8 @@ RA3Revo/
 │   ├── thread_pool.h        # C6-friendly WaitOnAddress worker pool
 │   ├── test_determinism.ps1 # Automated live byte-exact shadow determinism self-test
 │   └── bench_auto.ps1       # Automated A/B benchmark runner & analyzer
-├── docs/                # Deep-dive architecture, benchmarks, and map toolkit docs
-├── lua_patches/         # Experimental Lua 4.0 PVE map scripts
+├── docs/                # Deep-dive architecture & benchmark docs
 ├── benchmarks/          # Reference stress savegames & archived telemetry
-├── ra3_map_io.py        # Lossless RA3 .map RefPack / CkMp chunk I/O
-├── patch_map.py         # CLI Lua script injector for .map files
-└── make_stress_map.py   # Native-script 6-player stress-test map generator
+├── make_stress_map.py   # Native-script 6-player stress-test map generator
+└── ra3_map_io.py        # Lossless RA3 .map RefPack / CkMp chunk I/O (used by make_stress_map.py)
 ```
