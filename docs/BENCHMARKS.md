@@ -26,6 +26,17 @@ Load: ~6,600–7,200 `UpdateModule`s, ~57,000 collision pairs.
 | + Phase 3 (`54c38ff`, `F7=ON, F8=ON`) | `15.98 FPS` | `14.43 / 14.21` | `7.97 Hz` | `35.3 ms/tick` | `14.2 µs/call` | `1.62×` (`1.00×`) |
 | **+ Phase 4 (`F7=ON, F8=ON`)** | **`22.29 FPS`** | **`20.57 / 20.23`** | **`11.12 Hz`** | **`15.4 ms/tick` (`6.6×` less)** | **`6.9 µs/call` (`2.3×`)** | **`2.26×` (`+39.5%` vs P3)** |
 
+### Live RA3BattleNet Match (Extreme Late-Game A/B Toggle)
+Load: ~13,700 `UpdateModule`s, ~39,000 collision pairs (`Frame 4958` vs `Frame 4983`, running alongside RA3BattleNet `NativeDll.dll` with 41/41 hooks `OK`, 0 conflicts).
+
+| Metric | `F8=OFF` (Frame 4958) | `F8=ON` (Phase 4, Frame 4983) | Speedup |
+|---|---:|---:|---:|
+| **RenderFPS / SimHz** | `3.6 FPS` / `1.8 Hz` | **`7.7 FPS`** / **`3.9 Hz`** | **`2.14×`** |
+| `Coll.S1_Reset (0x00998010)` | `3.71 ms/tick` | **`0.69 ms/tick`** | **`5.4×`** |
+| `Coll.S3_Narrow (0x009980E0)` | `155.95 ms/tick` | **`30.58 ms/tick`** | **`5.1×`** |
+| `Logic.P3 + P4` (`UpdateModules`) | `204.95 ms/tick` | **`38.71 ms/tick`** | **`5.3×`** |
+| `AIUpdate::update (0x007D9F10)` | `51.8 µs/call` | **`8.4 µs/call`** | **`6.2×`** |
+
 ---
 
 ## 2. Automated Live Shadow Determinism Self-Test

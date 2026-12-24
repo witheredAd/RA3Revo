@@ -1,34 +1,47 @@
 <p align="center">
-  <img src="assets/banner.png" alt="RA3Revo — Multi-Core Engine & Profiler for Red Alert 3" width="100%">
+  <img src="assets/banner.png" alt="RA3Revo — Deterministic Multi-Core Engine & Profiler for Red Alert 3" width="100%">
 </p>
 
 # RA3Revo
 
-**Deterministic multi-core engine accelerator and real-time profiler for Command & Conquer: Red Alert 3 (`ra3_1.12.game`).**
+**Deterministic multi-core engine accelerator and real-time profiler for Command & Conquer: Red Alert 3 (1.12).**
 
-Late-game Red Alert 3 (especially heavy PVE custom maps and Corona Mod) collapses to single-digit FPS on modern CPUs because the 2008 single-threaded engine spends >75% of every simulation tick inside collision callbacks, redundant `AIGroup` rebuilds, and cell-passability scans. **RA3Revo** eliminates that waste and offloads collision work across **5 CPU cores** while preserving **100% bit-exact simulation determinism**.
+Late-game Red Alert 3 (especially heavy PVE custom maps, 8-player matches, and Corona Mod) collapses to single-digit FPS on modern CPUs because the 2008 single-threaded engine spends >75% of every simulation tick inside redundant collision callbacks, O(N²) `AIGroup` rebuilds, and cell-passability scans. **RA3Revo** eliminates that waste and offloads collision work across **5 CPU cores** while preserving **100% bit-exact simulation determinism**.
 
-- **Up to `3.63×` faster** in 40k–60k collision-pair late-game battles (`6.5 → 23.7 FPS`)
+- **Up to `3.63×` higher FPS** (`6.5 → 23.7 FPS`) and **`5–10×` faster** collision & unit-update hotspots
 - **100% bit-exact deterministic (`F8`)** — verified across **10,468,461** live shadow checks with **0 mismatches**
-- **Compatible with Vanilla 1.12 & Corona Mod** (`RA3LuaBridge.dll` / `EnhancerCorona.dll`)
+- **Compatible with Vanilla 1.12, Corona Mod, and RA3BattleNet** — zero hook conflicts across all 41 hooks (verified alongside Corona & RA3BattleNet 8-player / Faction Expansion builds)
 - **Non-invasive** — runtime DLL injection with clean unload and built-in crash diagnostics
 
-> [!WARNING]
-> **Offline & Private LAN Only.** Do **not** inject `RA3RevoEngine.dll` into public RA3BattleNet online rooms.
-> See [Multiplayer & Determinism Rules](#multiplayer--determinism-rules) before playing LAN.
+> [!NOTE]
+> **Multiplayer & Private Room Guidelines**
+> - Compatible with **RA3BattleNet private rooms** and **LAN** (all 41 hooks verified zero-conflict with RA3BattleNet's `NativeDll.dll`).
+> - **`F8` (Multi-Core Engine)** is 100% bit-exact equivalent to vanilla. **`F7` (Pathfind Unlock)** changes the per-tick repath budget, so **all peers in a room must keep the same `F7` setting** (and avoid toggling `F7` mid-match). Please do not inject with `F7` enabled into public rooms where other players do not use it.
 
 ---
 
 ## Performance at a Glance
 
-Same-session foreground benchmarks on `ra3_1.12.game` (zero profiler X-Ray overhead):
+> **`6.5 → 23.7 FPS` (`3.63×`)** · **`Coll.S3`: `10.0×` faster** · **`AIUpdate`: `6.2×` faster** · **`10.46M` live checks, `0` mismatches**
 
-| Stress Savegame | Load | Pure Vanilla | RA3Revo Phase 4 (`F7+F8`) | Speedup |
+| Scenario | Battlefield Load | Baseline | RA3Revo Phase 4 | Speedup |
 |---|---|---:|---:|---:|
-| `stress_seed_origin.RA3Skirmish` | ~7.5k modules, ~42k collision pairs | `6.52 FPS` | **`23.67 FPS`** | **`3.63×`** |
-| `seed_origin_phase3.RA3Skirmish` | ~7.0k modules, ~57k collision pairs | `9.87 FPS` | **`22.29 FPS`** | **`2.26×`** |
+| `stress_seed_origin` (Vanilla 1.12) | ~7.5k modules · ~42k pairs | `6.52 FPS` | **`23.67 FPS`** | **`3.63×`** |
+| `seed_origin_phase3` (Vanilla 1.12) | ~7.0k modules · ~57k pairs | `9.87 FPS` | **`22.29 FPS`** | **`2.26×`** |
+| Live RA3BattleNet Match (Extreme Late-Game) | ~13.7k modules · ~39k pairs | `3.60 FPS` (`F8=OFF`) | **`7.70 FPS`** (`F8=ON`) | **`2.14×`** |
 
-> Full 4-way breakdowns (`Vanilla` vs `F7-only` vs `Phase 3` vs `Phase 4`), subsystem timings, and reproduction scripts are in **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**.
+### Per-Function Optimization Speedup
+
+| Target Subsystem / Function | Optimization | Measured Impact | Speedup |
+|---|---|---|---:|
+| `CollisionManager` Stage 3 (`0x009980E0` / `0x007B78D0` / `0x007A34E0`) | 5-core narrow-phase + per-unit `ObjCollMeta` pre-pass + dead-module/crush/AI pre-filter + exact-order commit | `149.7 → 15.0 ms/tick` (7.5k mods)<br>`156.0 → 30.6 ms/tick` (13.7k mods) | **`5.1× – 10.0×`** |
+| `CollisionManager` Stage 1 Reset (`0x00998010`) | 5-core disjoint bucket reset + exact-order dead-node unlink | `3.71 → 0.69 ms/tick` | **`5.4×`** |
+| `AIUpdateInterface::update` (`0x007D9F10`) *(total)* | Combined `AIGroup` reuse + `0x69D240` passability acceleration | `51.8 → 8.4 µs/call` (13.7k mods)<br>`29.0 → 6.3 µs/call` (7.5k mods) | **`4.6× – 6.2×`** |
+| ↳ `SquadGroup` rebuild (`0x0070CAC0`) | Per-tick `Team` `AIGroup` reuse with exact `m_nextGroupID` parity | Eliminates O(N²) heap thrash (`99.7%` hit rate) | **`52×`** |
+| ↳ `isGoalCellPassable` (`0x0069D240`) | Early-exit + per-unit dedup (`0x690680`) + `0x69C160` short-circuit | Skips ~85% of redundant grid & building scans | **`4× – 13×`** |
+| `Team::update` (`0x00842D90`) | 2×128-bit SSE2 zero-condition fast-skip | Fast-skips `99%+` of inactive team checks | **Near-zero cost** |
+
+> Full 4-way tables (`Vanilla` vs `F7-only` vs `Phase 3` vs `Phase 4`), live shadow determinism logs, and reproduction scripts are in **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**.
 
 ---
 
@@ -38,24 +51,19 @@ Same-session foreground benchmarks on `ra3_1.12.game` (zero profiler X-Ray overh
 ```powershell
 powershell -ExecutionPolicy Bypass -File engine\build.ps1
 ```
-This builds `engine\RA3RevoEngine.dll` and `engine\ra3revo_inject.exe`.
+Outputs `engine\RA3RevoEngine.dll` and `engine\ra3revo_inject.exe`.
 
 ### 2. Run
-1. Launch **Red Alert 3 1.12** (Vanilla or via Corona Launcher).
-2. Double-click **`engine\run_profiler.bat`** (auto-attaches to `ra3_1.12.game` and streams live metrics to `engine\ra3revo_profile.log`).
+1. Launch **Red Alert 3 1.12** (Vanilla, Corona Launcher, or **RA3BattleNet**).
+2. Double-click **`engine\run_profiler.bat`** (auto-attaches to the game process and streams live metrics to `engine\ra3revo_profile.log`).
 
 ### 3. Live Hotkeys
 
 | Hotkey | Default | What It Does | Behavior-Equivalent? |
 |---|:-:|---|:-:|
-| **`F8`** | **ON** | **Deterministic 5-Core Collision + Zero-Waste Engine** (5-core Stage 1/3 collision, `AIGroup` reuse, `0x69D240` passability short-circuit, SSE2 `Team::update`) | **Yes (100% bit-exact)** |
-| **`F7`** | **ON** | **Pathfind Budget Unlock** (`maxCellsPerFrame: 2000 → 16000`, `Q2_RepathCap: 2 → 32`) to stop large armies from stalling when repathing | **No (changes repath cap)** |
+| **`F8`** | **ON** | **Deterministic 5-Core Collision + Zero-Waste Engine** | **Yes (100% bit-exact)** |
+| **`F7`** | **ON** | **Pathfind Budget Unlock** (`maxCellsPerFrame: 2000 → 16000`, `Q2_RepathCap: 2 → 32`) to stop large armies from stalling | **No (all peers must match)** |
 | **`F9`** | **OFF** | Pin main thread to Core 0 (leave OFF on laptops to avoid thermal/STAPM throttling) | **Yes** |
-
-### Multiplayer & Determinism Rules
-
-- **`F8` (Multi-Core Engine)** is strictly equivalent to vanilla simulation down to object memory, `PosHash`, and `TheAI->m_nextGroupID`.
-- **`F7` (Pathfind Unlock)** intentionally raises RA3's per-tick pathfinding budget so units do not freeze in massive armies. **In private LAN games, all peers must use the same `F7` state** (either all ON, or all OFF via `F7` / `RA3REVO_NO_F7=1`).
 
 ---
 
@@ -63,8 +71,8 @@ This builds `engine\RA3RevoEngine.dll` and `engine\ra3revo_inject.exe`.
 
 | Document | Audience | Contents |
 |---|---|---|
-| **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Engine modders & reviewers | Reverse-engineered hooks, 5-core collision pipeline, `AIGroup`/`0x69D240` equivalence proofs, thread-safety & determinism audit |
-| **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)** | Developers & testers | Full 4-way benchmark tables, automated determinism self-test (`test_determinism.ps1`), toggle stress-testing, `bench_auto.ps1`, and stress-map generator |
+| **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Engine modders & reviewers | Reverse-engineered hooks, 5-core collision pipeline, `AIGroup`/`0x69D240` equivalence proofs, RA3BattleNet compatibility, and determinism audit |
+| **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)** | Developers & testers | Full 4-way benchmark tables, live RA3BattleNet match comparison, `test_determinism.ps1`, `bench_auto.ps1`, and stress-map generator |
 
 ---
 
@@ -74,12 +82,12 @@ This builds `engine\RA3RevoEngine.dll` and `engine\ra3revo_inject.exe`.
 RA3Revo/
 ├── engine/              # Native x86 C++ DLL, injector, build & test scripts
 │   ├── RA3RevoEngine.cpp    # Core hooks, 5-core collision, shadow verifier, VEH logger
-│   ├── ra3_offsets.h        # Verified ra3_1.12.game vtable/call-site offsets
+│   ├── ra3_offsets.h        # Verified Red Alert 3 1.12 vtable/call-site offsets
 │   ├── thread_pool.h        # C6-friendly WaitOnAddress worker pool
 │   ├── test_determinism.ps1 # Automated live byte-exact shadow determinism self-test
 │   └── bench_auto.ps1       # Automated A/B benchmark runner & analyzer
 ├── docs/                # Deep-dive architecture & benchmark docs
 ├── benchmarks/          # Reference stress savegames & archived telemetry
 ├── make_stress_map.py   # Native-script 6-player stress-test map generator
-└── ra3_map_io.py        # Lossless RA3 .map RefPack / CkMp chunk I/O (used by make_stress_map.py)
+└── ra3_map_io.py        # Lossless RA3 .map RefPack / CkMp chunk I/O
 ```

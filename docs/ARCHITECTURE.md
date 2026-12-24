@@ -17,7 +17,7 @@ This document explains every runtime modification performed by `engine/RA3RevoEn
 - `.rdata` vtable slot hooks (e.g., `GameEngine::update`, `GameLogic::update`, `CollisionManager::update`, `PathfindSystem::update`)
 - Verified 5-byte `E8`/`E9` call-site patches with original-byte verification (`applyBytesPatch`), all cleanly reverted on `DLL_PROCESS_DETACH`.
 
-Because hooks target `ra3_1.12.game` vtables and verified call sites rather than overwriting mod trampolines, it coexists cleanly with Corona Mod (`RA3LuaBridge.dll` / `EnhancerCorona.dll`).
+Because hooks target `ra3_1.12.game` vtables and verified call sites rather than overwriting mod trampolines, it coexists cleanly with **Corona Mod** (`RA3LuaBridge.dll` / `EnhancerCorona.dll`) and **RA3BattleNet** (`NativeDll.dll` — all 41 hooks verified zero-conflict against RA3BattleNet's 139 memory patches, including avoiding `0x00859DFC` used by `pause_base_markers.ixx`).
 
 ---
 
