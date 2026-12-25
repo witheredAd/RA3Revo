@@ -82,6 +82,13 @@ enum BucketId {
     B_BLD_88DFA0,          // 0x88DFA0
     B_BLD_8C5490,          // 0x8C5490
     B_BLD_PLACESCAN,       // 0x8D5BB0 (both 8D7DA2 & 8D7DC4)
+    B_BLD_BASEBUILDER,     // 0x8CCDC0 (AIBaseBuilder::update, slot 0x00C5F910)
+    B_BLD_UPGRADESCI,      // 0x8D8A10 (AIUpgradeSciBuilder::update, slot 0x00C5F390)
+    B_BLD_BUILDSTATE,      // 0x8899F0 (AIBuildStateMgr::update, slot 0x00C60324)
+    B_BLD_STRUCT_8D7390,   // 0x8D7390 (AIBuildableStructure::vfn+5C, slot 0x00C60294)
+    B_UPD_FIREWEAP_79F9F0, // 0x79F9F0 (FireWeaponUpdate -> fireTempWeapon, 7AA832 & 7AA84F)
+    B_FW_NUGGETS_714170,   // 0x714170 (Weapon::fireWeapon -> fireNuggets, 790EA8)
+    B_FW_75A5D0,           // 0x75A5D0 (Weapon::fireWeapon -> 75A5D0, 790ECC)
     // Phase 2 v3 / Phase 3 deep X-Ray: RenderWait, FXParticles, Collision 3-Stage, AIStrat
     B_ENG_RENDER_WAIT,     // 0x99F970 WaitForRenderThread(-1)
     B_ENG_FX_PARTICLES,    // 0x6D1B70 TheFXParticleMgr::update
@@ -138,6 +145,13 @@ static const char* const kBucketNames[B_COUNT] = {
     "        Bld.sub_88DFA0",
     "        Bld.sub_8C5490",
     "        Bld.PlaceScan(8D5BB0)",
+    "        Bld.BaseBldr(8CCDC0)",
+    "        Bld.UpgSci  (8D8A10)",
+    "        Bld.StateMgr(8899F0)",
+    "        Bld.Struct5C(8D7390)",
+    "    Upd.FireWeap(79F9F0)",
+    "      FW.Nuggets(714170)",
+    "      FW.sub_75A5D0",
     "  Eng.RenderWait (99F970)",
     "  Eng.FXParticles (6D1B70)",
     "      Coll.S1_Reset (998010)",
@@ -381,10 +395,14 @@ struct Stage1ResetCtx {
 Stage1ResetCtx g_stage1Ctx{};
 
 // Live Shadow Determinism Verifier (enabled via RA3REVO_VERIFY=1, zero overhead when off!)
-bool g_verifyEnabled = false;
-bool g_xrayEnabled   = false;
-bool g_stressToggle  = false;
-PVOID g_vehHandle    = nullptr;
+bool g_verifyEnabled  = false;
+bool g_xrayEnabled    = false;
+bool g_stressToggle   = false;
+bool g_autoAbvEnabled = false;
+uint32_t g_autoAbvSec = 20;
+HWND g_gameHwnd       = nullptr;
+double g_lastRenderFps = 0.0;
+PVOID g_vehHandle     = nullptr;
 uint64_t g_verifyChecks      = 0;
 uint64_t g_verifyMismatches  = 0;
 uint64_t g_verifyBenign470   = 0;
@@ -399,7 +417,179 @@ uint64_t g_verify69C160Chk   = 0;
 uint64_t g_verifyB4FastChk   = 0;
 uint64_t g_verifyStratTgtChk = 0;
 uint64_t g_verifyBldScoreChk = 0;
+uint64_t g_verifyPwrAdvChk   = 0;
+uint64_t g_verifyHasObjChk   = 0;
+uint64_t g_verifyBldGridChk  = 0;
 uint32_t g_verifyMismatchLogs = 0;
+
+// Unified Per-Function OFF/ON Telemetry + Cross-Function Reuse Counters
+enum OptFuncId {
+    OF_COLL_STAGE1 = 0,
+    OF_COLL_STAGE3,
+    OF_TEAM_UPD,
+    OF_SQUAD_OPT,
+    OF_PATH_69C160,
+    OF_PATH_690680,
+    OF_STRAT_TGT,
+    OF_BLD_SCORE,
+    OF_PWR_ADV,
+    OF_HAS_OBJ,
+    OF_BLD_GRID,
+    OF_COUNT
+};
+static const char* const kOptFuncNames[OF_COUNT] = {
+    "Coll_Stage1_998010",
+    "Coll_Stage3_NarrowMT",
+    "Team_Update_842D90",
+    "Squad_70CAC0",
+    "Path_69C160",
+    "Path_690680",
+    "AIStrat_Target_8C8E60",
+    "AIBld_Score_8939C0",
+    "AIPwrAdv_89AE70",
+    "AIHasObj_89B9F0",
+    "BuildGrid_4E7950"
+};
+struct OptFuncStat {
+    uint64_t calls;
+    uint64_t fastHits;
+    uint64_t cycles;
+    uint64_t maxCycles;
+};
+OptFuncStat g_optFuncWin[OF_COUNT]{};
+OptFuncStat g_optFuncCum[OF_COUNT]{};
+uint64_t g_cumRdtscCycles = 0;
+double   g_cumWallMs      = 0.0;
+
+uint64_t g_reuseCompSnapHits    = 0;
+uint64_t g_reuseCompSnapBuilds  = 0;
+uint64_t g_reuse0FSnapHits      = 0;
+uint64_t g_reuse0FSnapBuilds    = 0;
+uint64_t g_reuseSkirmCompHits   = 0;
+uint64_t g_reuseSkirmCompBuilds = 0;
+uint64_t g_reuse69CHandoffHits  = 0;
+uint64_t g_reuseBgCaller8848B2  = 0;
+uint64_t g_reuseBgCaller8C2FF8  = 0;
+uint64_t g_reuseBgMemoHitsCum   = 0;
+
+inline void recordOptFunc(OptFuncId id, uint64_t dtCycles) {
+    OptFuncStat& w = g_optFuncWin[id];
+    w.calls++;
+    w.cycles += dtCycles;
+    if (dtCycles > w.maxCycles) w.maxCycles = dtCycles;
+    OptFuncStat& c = g_optFuncCum[id];
+    c.calls++;
+    c.cycles += dtCycles;
+    if (dtCycles > c.maxCycles) c.maxCycles = dtCycles;
+}
+
+inline void addOptFuncFastHit(OptFuncId id, uint64_t n = 1) {
+    g_optFuncWin[id].fastHits += n;
+    g_optFuncCum[id].fastHits += n;
+}
+
+inline void resetVerifyCounters() {
+    g_verifyChecks      = 0;
+    g_verifyMismatches  = 0;
+    g_verifyBenign470   = 0;
+    g_verifyAiSkipChk   = 0;
+    g_verifyDir786Chk   = 0;
+    g_verifyCrushChk    = 0;
+    g_verifySquadChk    = 0;
+    g_verifyTeamChk     = 0;
+    g_verifyS1Chk       = 0;
+    g_verify690680Chk   = 0;
+    g_verify69C160Chk   = 0;
+    g_verifyB4FastChk   = 0;
+    g_verifyStratTgtChk = 0;
+    g_verifyBldScoreChk = 0;
+    g_verifyPwrAdvChk   = 0;
+    g_verifyHasObjChk   = 0;
+    g_verifyBldGridChk  = 0;
+    g_verifyMismatchLogs = 0;
+}
+
+struct ToneArgs {
+    uint32_t f1, d1, f2, d2, f3, d3;
+};
+
+DWORD WINAPI ToneThreadProc(LPVOID param) {
+    auto* a = reinterpret_cast<ToneArgs*>(param);
+    if (a) {
+        if (a->f1 && a->d1) Beep(a->f1, a->d1);
+        if (a->f2 && a->d2) Beep(a->f2, a->d2);
+        if (a->f3 && a->d3) Beep(a->f3, a->d3);
+        delete a;
+    }
+    return 0;
+}
+
+inline void playToneAsync(uint32_t f1, uint32_t d1, uint32_t f2 = 0, uint32_t d2 = 0, uint32_t f3 = 0, uint32_t d3 = 0) {
+    if (g_stressToggle) return;
+    auto* a = new ToneArgs{f1, d1, f2, d2, f3, d3};
+    HANDLE h = CreateThread(nullptr, 0, &ToneThreadProc, a, 0, nullptr);
+    if (h) CloseHandle(h);
+    else delete a;
+}
+
+BOOL CALLBACK EnumGameHwndProc(HWND hwnd, LPARAM lParam) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == GetCurrentProcessId() && IsWindowVisible(hwnd) && GetWindow(hwnd, GW_OWNER) == nullptr) {
+        *reinterpret_cast<HWND*>(lParam) = hwnd;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+inline HWND getGameMainHwnd() {
+    if (g_gameHwnd && IsWindow(g_gameHwnd)) return g_gameHwnd;
+    g_gameHwnd = nullptr;
+    EnumWindows(&EnumGameHwndProc, reinterpret_cast<LPARAM>(&g_gameHwnd));
+    return g_gameHwnd;
+}
+
+enum AutoAbvState {
+    ABV_IDLE = 0,
+    ABV_WAIT_SIM,
+    ABV_WARMUP,
+    ABV_OFF,
+    ABV_ON,
+    ABV_VERIFY,
+    ABV_DONE
+};
+AutoAbvState g_abvState          = ABV_IDLE;
+uint32_t     g_abvInitFrame      = 0;
+int64_t      g_abvPhaseStartQpc  = 0;
+uint64_t     g_abvPhaseStartTsc  = 0;
+uint32_t     g_abvPhaseStartFrm  = 0;
+uint32_t     g_abvPhaseRenderCnt = 0;
+
+inline void updateWindowTitleHud();
+
+inline void resetOptFuncCum() {
+    std::memset(g_optFuncWin, 0, sizeof(g_optFuncWin));
+    std::memset(g_optFuncCum, 0, sizeof(g_optFuncCum));
+    g_cumRdtscCycles       = 0;
+    g_cumWallMs            = 0.0;
+    g_reuseCompSnapHits    = 0;
+    g_reuseCompSnapBuilds  = 0;
+    g_reuse0FSnapHits      = 0;
+    g_reuse0FSnapBuilds    = 0;
+    g_reuseSkirmCompHits   = 0;
+    g_reuseSkirmCompBuilds = 0;
+    g_reuse69CHandoffHits  = 0;
+    g_reuseBgCaller8848B2  = 0;
+    g_reuseBgCaller8C2FF8  = 0;
+    g_reuseBgMemoHitsCum   = 0;
+}
+
+struct OptFuncScope {
+    OptFuncId id;
+    uint64_t  c0;
+    explicit OptFuncScope(OptFuncId i) : id(i), c0(rdtscNow()) {}
+    ~OptFuncScope() { recordOptFunc(id, rdtscNow() - c0); }
+};
 
 // 1-slot handoff from Hook_69C160_ShortCircuit -> Hook_690680_BoolOnly (avoids duplicate scan!)
 void*    g_pass690680Ctx      = nullptr;
@@ -503,24 +693,33 @@ struct GoalPassCacheSlot {
 constexpr uint32_t GOAL_PASS_CAP = 4096;
 constexpr uint32_t GOAL_PASS_MASK = GOAL_PASS_CAP - 1;
 GoalPassCacheSlot g_goalPassCache[GOAL_PASS_CAP]{};
+uint32_t          g_goalPassGen = 1;
 
-inline int lookupGoalPass0(uintptr_t obj, uint32_t curFrame) {
+inline void bumpGoalPassGen() {
+    g_goalPassGen++;
+    if (g_goalPassGen == 0) {
+        std::memset(g_goalPassCache, 0, sizeof(g_goalPassCache));
+        g_goalPassGen = 1;
+    }
+}
+
+inline int lookupGoalPass0(uintptr_t obj, uint32_t curGen) {
     uint32_t h = static_cast<uint32_t>((obj >> 4) * 2654435761u) & GOAL_PASS_MASK;
     for (uint32_t p = 0; p < 16; ++p) {
         const GoalPassCacheSlot& s = g_goalPassCache[(h + p) & GOAL_PASS_MASK];
-        if (s.frame != curFrame) return -1;
+        if (s.frame != curGen) return -1;
         if (s.obj == obj) return s.passable0 ? 1 : 0;
     }
     return -1;
 }
 
-inline void storeGoalPass0(uintptr_t obj, uint32_t curFrame, bool pass0) {
+inline void storeGoalPass0(uintptr_t obj, uint32_t curGen, bool pass0) {
     uint32_t h = static_cast<uint32_t>((obj >> 4) * 2654435761u) & GOAL_PASS_MASK;
     for (uint32_t p = 0; p < 16; ++p) {
         GoalPassCacheSlot& s = g_goalPassCache[(h + p) & GOAL_PASS_MASK];
-        if (s.frame != curFrame || s.obj == obj) {
+        if (s.frame != curGen || s.obj == obj) {
             s.obj = obj;
-            s.frame = curFrame;
+            s.frame = curGen;
             s.passable0 = pass0 ? 1 : 0;
             return;
         }
@@ -915,6 +1114,7 @@ using FnU32_0         = uint32_t(__thiscall*)(void*);
 using FnU32_1         = uint32_t(__thiscall*)(void*, uint32_t);
 using FnVoidCdecl     = void(__cdecl*)();
 using FnU32_2         = uint32_t(__thiscall*)(void*, uint32_t, uint32_t);
+using FnU32_3         = uint32_t(__thiscall*)(void*, uint32_t, uint32_t, uint32_t);
 using FnU32_4         = uint32_t(__thiscall*)(void*, uint32_t, uint32_t, uint32_t, uint32_t);
 using FnU32_6         = uint32_t(__thiscall*)(void*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 using FnIntThiscall   = void(__thiscall*)(void*, int);
@@ -953,6 +1153,14 @@ FnPtrThiscall  g_origAIBuildMgrUpd     = nullptr;
 FnPtrThiscall  g_origAIStrategyMgrUpd  = nullptr;
 FnPtrThiscall  g_origAIEconomyMgrUpd   = nullptr;
 FnPtrThiscall  g_origAIEmergMgrUpd     = nullptr;
+FnU32_1        g_origAIBaseBldrUpd     = nullptr;
+FnU32_1        g_origAIUpgSciUpd       = nullptr;
+FnU32_1        g_origAIBuildStateUpd   = nullptr;
+FnU32_1        g_origAIBuildStruct5C   = nullptr;
+using FnHeurEval = float(__thiscall*)(void*, void*, float*);
+FnHeurEval     g_origPwrAdv89AE70      = nullptr;
+FnHeurEval     g_origHasObj89B9F0      = nullptr;
+FnU32_0        g_origWeaponSetUpd      = nullptr;
 FnVoidThiscall g_origStrat8C8E60       = nullptr;
 FnObjCollTest  g_origObjCollTest       = nullptr;
 FnObjOnCollide g_origObjOnCollide      = nullptr;
@@ -1683,6 +1891,14 @@ uint32_t __fastcall Hook_Player_ShroudShare(void* self, void*) {
 // Verified bit-exact: 0x842D90 checks [team+0x18]!=0 then loops 32 bytes [team+0x34..0x53].
 // If all 32 bytes are 0, 0x842D90 does nothing and returns immediately!
 uint32_t __fastcall Hook_Team_Update(void* team, void*) {
+    OptFuncScope _of(OF_TEAM_UPD);
+    if (!g_multiCoreEnabled.load(std::memory_order_relaxed)) {
+        g_teamFullRan++;
+        int64_t t0 = qpcNow();
+        uint32_t r = reinterpret_cast<FnU32_0>(ra3::FN_Team_Update)(team);
+        recordSample(B_TEAM_UPDATE, qpcNow() - t0);
+        return r;
+    }
     auto* base = reinterpret_cast<const uint8_t*>(team);
     bool fastSkip = (base[ra3::OFF_Team_HasScriptConds] == 0);
     if (!fastSkip) {
@@ -1696,6 +1912,7 @@ uint32_t __fastcall Hook_Team_Update(void* team, void*) {
     }
     if (fastSkip) {
         g_teamFastSkipped++;
+        addOptFuncFastHit(OF_TEAM_UPD);
         if (g_verifyEnabled) {
             uint8_t snap[0x60];
             std::memcpy(snap, team, sizeof(snap));
@@ -1804,6 +2021,135 @@ void __fastcall Hook_AIEmergMgr_Update(void* mgr, void*, void* ai) {
     g_origAIEmergMgrUpd(mgr, ai);
     recordSample(B_BLD_EMERGMGR, qpcNow() - t0);
 }
+uint32_t __fastcall Hook_AIBaseBuilder_Update(void* mgr, void*, uint32_t ai) {
+    int64_t t0 = qpcNow();
+    uint32_t r = g_origAIBaseBldrUpd(mgr, ai);
+    recordSample(B_BLD_BASEBUILDER, qpcNow() - t0);
+    return r;
+}
+uint32_t __fastcall Hook_AIUpgSci_Update(void* mgr, void*, uint32_t ai) {
+    int64_t t0 = qpcNow();
+    uint32_t r = g_origAIUpgSciUpd(mgr, ai);
+    recordSample(B_BLD_UPGRADESCI, qpcNow() - t0);
+    return r;
+}
+uint32_t __fastcall Hook_AIBuildState_Update(void* mgr, void*, uint32_t ai) {
+    int64_t t0 = qpcNow();
+    uint32_t r = g_origAIBuildStateUpd(mgr, ai);
+    recordSample(B_BLD_BUILDSTATE, qpcNow() - t0);
+    return r;
+}
+uint32_t __fastcall Hook_AIBuildStruct5C(void* self, void*, uint32_t a1) {
+    int64_t t0 = qpcNow();
+    uint32_t r = g_origAIBuildStruct5C(self, a1);
+    recordSample(B_BLD_STRUCT_8D7390, qpcNow() - t0);
+    return r;
+}
+uint32_t __fastcall Hook_FireWeap_79F9F0(void* self, void*, uint32_t a1) {
+    int64_t t0 = qpcNow();
+    uint32_t r = reinterpret_cast<FnU32_1>(0x0079F9F0u)(self, a1);
+    recordSample(B_UPD_FIREWEAP_79F9F0, qpcNow() - t0);
+    return r;
+}
+uint32_t __fastcall Hook_FW_Nuggets_714170(void* self, void*, uint32_t a1, uint32_t a2, uint32_t a3) {
+    int64_t t0 = qpcNow();
+    uint32_t r = reinterpret_cast<FnU32_3>(0x00714170u)(self, a1, a2, a3);
+    recordSample(B_FW_NUGGETS_714170, qpcNow() - t0);
+    return r;
+}
+uint32_t __fastcall Hook_FW_75A5D0(void* self, void*, uint32_t a1) {
+    int64_t t0 = qpcNow();
+    uint32_t r = reinterpret_cast<FnU32_1>(0x0075A5D0u)(self, a1);
+    recordSample(B_FW_75A5D0, qpcNow() - t0);
+    return r;
+}
+
+// Per-window Top-N Heuristic Profiler for AIBuildState::evalScore (0x00889960)
+struct HeurStat {
+    uintptr_t vt;
+    uintptr_t fn;
+    uint32_t  calls;
+    uint64_t  totalQpc;
+    uint64_t  maxQpc;
+};
+constexpr uint32_t MAX_HEUR_STATS = 64;
+HeurStat g_heurStats[MAX_HEUR_STATS]{};
+uint32_t g_heurStatCount = 0;
+
+// WeaponSetUpdate (0x006F7B30) X-Ray stats (only active when g_xrayEnabled)
+uint64_t  g_wsLoopQpc = 0, g_wsTailQpc = 0;
+uint32_t  g_wsLoopCalls = 0, g_wsTailCalls = 0;
+uintptr_t g_wsLoopVt = 0, g_wsLoopFn = 0, g_wsTailVt = 0, g_wsTailFn = 0;
+
+uint32_t __fastcall Hook_WeaponSetUpd_XRay(void* self, void*) {
+    uintptr_t edi = reinterpret_cast<uintptr_t>(self);
+    *reinterpret_cast<uint32_t*>(edi + 0x34) = 0;
+    uintptr_t* it  = *reinterpret_cast<uintptr_t**>(edi + 0x14);
+    uintptr_t* end = *reinterpret_cast<uintptr_t**>(edi + 0x18);
+    while (it != end) {
+        uintptr_t elem = *it;
+        *reinterpret_cast<uint32_t*>(edi + 0x34) |= *reinterpret_cast<uint32_t*>(elem + 4);
+        uintptr_t vt = *reinterpret_cast<uintptr_t*>(elem);
+        uintptr_t fn = *reinterpret_cast<uintptr_t*>(vt + 8);
+        int64_t t0 = qpcNow();
+        reinterpret_cast<FnVoidThiscall>(fn)(reinterpret_cast<void*>(elem));
+        g_wsLoopQpc += static_cast<uint64_t>(qpcNow() - t0);
+        g_wsLoopCalls++;
+        if (!g_wsLoopVt) { g_wsLoopVt = vt; g_wsLoopFn = fn; }
+        ++it;
+    }
+    uintptr_t obj = *reinterpret_cast<uintptr_t*>(edi - 8);
+    if (obj) {
+        uintptr_t p444 = *reinterpret_cast<uintptr_t*>(obj + 0x444);
+        if (p444) {
+            uintptr_t p64 = *reinterpret_cast<uintptr_t*>(p444 + 0x64);
+            if (p64) {
+                uintptr_t vt = *reinterpret_cast<uintptr_t*>(p64);
+                uintptr_t fn = *reinterpret_cast<uintptr_t*>(vt + 0x10);
+                int64_t t0 = qpcNow();
+                reinterpret_cast<FnVoidThiscall>(fn)(reinterpret_cast<void*>(p64));
+                g_wsTailQpc += static_cast<uint64_t>(qpcNow() - t0);
+                g_wsTailCalls++;
+                if (!g_wsTailVt) { g_wsTailVt = vt; g_wsTailFn = fn; }
+            }
+        }
+    }
+    return 1u;
+}
+
+float __fastcall Hook_AIBuildState_Eval889960(void* statePtr, void*, void* ai, float* outMinInt) {
+    uintptr_t listHead = reinterpret_cast<uintptr_t>(statePtr) + 4;
+    uintptr_t node = *reinterpret_cast<uintptr_t*>(listHead);
+    float score = (node == listHead) ? 0.0f : 1.0f;
+    while (node != listHead && score > 0.0f) {
+        void* heur = *reinterpret_cast<void**>(node + 8);
+        if (heur) {
+            uintptr_t vt = *reinterpret_cast<uintptr_t*>(heur);
+            uintptr_t fn = *reinterpret_cast<uintptr_t*>(vt + 4);
+            int64_t t0 = qpcNow();
+            float v = reinterpret_cast<FnHeurEval>(fn)(heur, ai, outMinInt);
+            uint64_t dt = static_cast<uint64_t>(qpcNow() - t0);
+            HeurStat* hs = nullptr;
+            for (uint32_t i = 0; i < g_heurStatCount; ++i) {
+                if (g_heurStats[i].vt == vt && g_heurStats[i].fn == fn) { hs = &g_heurStats[i]; break; }
+            }
+            if (!hs && g_heurStatCount < MAX_HEUR_STATS) {
+                hs = &g_heurStats[g_heurStatCount++];
+                hs->vt = vt; hs->fn = fn; hs->calls = 0; hs->totalQpc = 0; hs->maxQpc = 0;
+            }
+            if (hs) {
+                hs->calls++;
+                hs->totalQpc += dt;
+                if (dt > hs->maxQpc) hs->maxQpc = dt;
+            }
+            if (v < 0.0f) v = 0.0f;
+            score *= v;
+            if (score == 0.0f) break;
+        }
+        node = *reinterpret_cast<uintptr_t*>(node);
+    }
+    return score;
+}
 
 uint32_t __fastcall Hook_AIBuild_887F70(void* self, void*) {
     int64_t t0 = qpcNow();
@@ -1841,9 +2187,12 @@ uint32_t __fastcall Hook_AIBuild_8C5490(void* self, void*, uint32_t a1, uint32_t
     recordSample(B_BLD_8C5490, qpcNow() - t0);
     return r;
 }
+inline void invalidateBuildGridTickCache();
+
 uint32_t __fastcall Hook_AIBuild_8D5BB0(void* self, void*, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4) {
     int64_t t0 = qpcNow();
     uint32_t r = reinterpret_cast<FnU32_4>(ra3::FN_AIBuild_8D5BB0)(self, a1, a2, a3, a4);
+    invalidateBuildGridTickCache();
     recordSample(B_BLD_PLACESCAN, qpcNow() - t0);
     return r;
 }
@@ -2063,6 +2412,7 @@ static void parallelStratTargetChunk(uint32_t chunkIdx, void* ctxPtr) {
 }
 
 void __fastcall Hook_Strat_8C8E60(void* self, void*) {
+    OptFuncScope _of(OF_STRAT_TGT);
     if (!g_multiCoreEnabled.load(std::memory_order_relaxed)) {
         g_origStrat8C8E60(self);
         return;
@@ -2156,6 +2506,7 @@ void __fastcall Hook_Strat_8C8E60(void* self, void*) {
 
         if (zoneCount > 0) {
             g_stratTgtSearches += searchCount;
+            addOptFuncFastHit(OF_STRAT_TGT, 1);
             uint32_t nChunks = std::min<uint32_t>(g_pool.workerCount() + 1u, searchCount);
             if (nChunks >= 2 && (searchCount >= 4 || (searchCount >= 2 && totalCands >= 64))) {
                 StratTargetBatchCtx bctx{g_stratJobs, g_stratSearchIdx, searchCount, g_stratZones, zoneCount, nChunks};
@@ -2248,13 +2599,15 @@ struct Ra3UnitComp {
 };
 
 struct CachedPlayerUnit {
-    uint32_t tmplId;
-    float    x;
-    float    y;
+    uintptr_t obj;
+    uint32_t  tmplId;
+    float     x;
+    float     y;
 };
 struct CachedPlayerStructHist {
     uint32_t tmplId;
     uint32_t count;
+    uint32_t countAlive;
 };
 struct PlayerCompSnap {
     int32_t  playerId;
@@ -2289,6 +2642,74 @@ constexpr uint32_t MAX_SKIRMISH_COMPS = 16;
 SkirmishCompEntry g_skirmishComps[MAX_SKIRMISH_COMPS]{};
 uint32_t          g_skirmishCompCount = 0;
 
+struct PwrAdvCacheEntry {
+    int32_t   myPlayerId;
+    int32_t   enemyPlayerId;
+    uintptr_t paramsPtr;
+    float     scoreA;
+    float     scoreB;
+};
+constexpr uint32_t MAX_PWRADV_CACHE = 256;
+PwrAdvCacheEntry g_pwrAdvCache[MAX_PWRADV_CACHE]{};
+uint32_t         g_pwrAdvCacheCount = 0;
+uint64_t         g_pwrAdvHits = 0;
+uint64_t         g_pwrAdvMisses = 0;
+
+// ---------------------------------------------------------------------------
+// Phase 6A-2: 100% Bit-Exact Per-Tick Player 0x0F Template-Bucketed Cache
+//             for AIHasObjectHeuristic (0x0089B9F0, slot 0x00C5E8E8)
+// ---------------------------------------------------------------------------
+struct Cached0FObj {
+    uintptr_t obj;
+    uint8_t   layerBit; // 1 = underwater, 2 = above water
+    uint8_t   pad[3];
+};
+struct Cached0FBucket {
+    uintptr_t ctrlPlayer;
+    uintptr_t tmplPtr;
+    uint32_t  objOff;
+    uint32_t  objCnt;
+    uint8_t   layerMaskUnion;
+    uint8_t   pad[3];
+};
+struct Player0FSnap {
+    int32_t  playerId;
+    uint32_t bktOff;
+    uint32_t bktCnt;
+    uint32_t gen;
+};
+struct HasObjMemoEntry {
+    uintptr_t paramsPtr;
+    uintptr_t myPlayer;
+    uint8_t   matched;
+    uint8_t   pad[3];
+};
+
+constexpr uint32_t MAX_0F_OBJS     = 32768;
+constexpr uint32_t MAX_0F_BUCKETS  = 4096;
+constexpr uint32_t MAX_0F_MEMO     = 512;
+
+Cached0FObj     g_0fObjs[MAX_0F_OBJS];
+uint32_t        g_0fObjCnt = 0;
+Cached0FBucket  g_0fBkts[MAX_0F_BUCKETS];
+uint32_t        g_0fBktCnt = 0;
+Player0FSnap    g_0fSnaps[MAX_PL_CACHE_SLOTS]{};
+uint32_t        g_0fSnapCnt = 0;
+bool            g_0fOverflow = false;
+HasObjMemoEntry g_hasObjMemo[MAX_0F_MEMO]{};
+uint32_t        g_hasObjMemoCnt = 0;
+uint64_t        g_hasObjMemoHits = 0;
+uint64_t        g_hasObjCalls = 0;
+
+struct Temp0FItem {
+    uintptr_t obj;
+    uintptr_t ctrlPlayer;
+    uintptr_t tmplPtr;
+    uint8_t   layerBit;
+    uint8_t   pad[3];
+};
+Temp0FItem g_tmp0F[MAX_0F_OBJS];
+
 inline void clearBldScoreCaches() {
     for (uint32_t i = 0; i < g_skirmishCompCount; ++i) {
         if (g_skirmishComps[i].valid) {
@@ -2299,12 +2720,19 @@ inline void clearBldScoreCaches() {
         }
     }
     g_skirmishCompCount = 0;
+    g_pwrAdvCacheCount = 0;
+    g_0fObjCnt = 0;
+    g_0fBktCnt = 0;
+    g_0fSnapCnt = 0;
+    g_0fOverflow = false;
+    g_hasObjMemoCnt = 0;
     g_plUnitCnt = 0;
     g_plStructCnt = 0;
     g_plSnapCount = 0;
     g_plSnapOverflow = false;
     g_plSnapGen++;
     if (g_plSnapGen == 0) g_plSnapGen = 1;
+    invalidateBuildGridTickCache();
 }
 
 inline uint32_t readTmplId(uintptr_t tmpl) {
@@ -2316,6 +2744,7 @@ inline uint32_t readTmplId(uintptr_t tmpl) {
 static const PlayerCompSnap* getOrBuildPlayerCompSnap(int32_t playerId) {
     for (uint32_t i = 0; i < g_plSnapCount; ++i) {
         if (g_plSnaps[i].playerId == playerId && g_plSnaps[i].gen == g_plSnapGen) {
+            g_reuseCompSnapHits++;
             return &g_plSnaps[i];
         }
     }
@@ -2323,6 +2752,7 @@ static const PlayerCompSnap* getOrBuildPlayerCompSnap(int32_t playerId) {
         g_plSnapOverflow = true;
         return nullptr;
     }
+    g_reuseCompSnapBuilds++;
 
     uintptr_t partMgr   = *reinterpret_cast<uintptr_t*>(0x00CD8D08u);
     uintptr_t gameLogic = *reinterpret_cast<uintptr_t*>(ra3::PTR_TheGameLogic);
@@ -2345,6 +2775,7 @@ static const PlayerCompSnap* getOrBuildPlayerCompSnap(int32_t playerId) {
                     if (tmpl) {
                         if (g_plUnitCnt < MAX_PL_UNIT_CACHE) {
                             CachedPlayerUnit& cu = g_plUnits[g_plUnitCnt++];
+                            cu.obj    = obj;
                             cu.tmplId = readTmplId(tmpl);
                             cu.x = *reinterpret_cast<const float*>(obj + 0x38);
                             cu.y = *reinterpret_cast<const float*>(obj + 0x3C);
@@ -2371,17 +2802,19 @@ static const PlayerCompSnap* getOrBuildPlayerCompSnap(int32_t playerId) {
                     uintptr_t tmpl = *reinterpret_cast<uintptr_t*>(obj + 0x04);
                     if (tmpl) {
                         uint32_t tid = readTmplId(tmpl);
+                        uint32_t aliveInc = ((*reinterpret_cast<uint8_t*>(obj + 0x471) & 1u) == 0) ? 1u : 0u;
                         bool found = false;
                         for (uint32_t k = sStart; k < g_plStructCnt; ++k) {
                             if (g_plStructs[k].tmplId == tid) {
                                 g_plStructs[k].count++;
+                                g_plStructs[k].countAlive += aliveInc;
                                 found = true;
                                 break;
                             }
                         }
                         if (!found) {
                             if (g_plStructCnt < MAX_PL_STRUCT_HIST) {
-                                g_plStructs[g_plStructCnt++] = CachedPlayerStructHist{tid, 1u};
+                                g_plStructs[g_plStructCnt++] = CachedPlayerStructHist{tid, 1u, aliveInc};
                             } else {
                                 g_plSnapOverflow = true;
                             }
@@ -2406,10 +2839,13 @@ static const PlayerCompSnap* getOrBuildPlayerCompSnap(int32_t playerId) {
 static SkirmishCompEntry* getOrBuildSkirmishComp(uintptr_t skirmishAI) {
     for (uint32_t i = 0; i < g_skirmishCompCount; ++i) {
         if (g_skirmishComps[i].skirmishAI == skirmishAI && g_skirmishComps[i].valid) {
+            g_reuseSkirmCompHits++;
+            addOptFuncFastHit(OF_BLD_SCORE);
             return &g_skirmishComps[i];
         }
     }
     if (g_skirmishCompCount >= MAX_SKIRMISH_COMPS) return nullptr;
+    g_reuseSkirmCompBuilds++;
 
     uintptr_t ownerPl = *reinterpret_cast<uintptr_t*>(skirmishAI + 0x8A8);
     if (!ownerPl) return nullptr;
@@ -2487,6 +2923,7 @@ using FnBldScore8939C0 = float(__thiscall*)(void*, void*, void*, float*);
 using Fn86EEF0 = float(__cdecl*)(const void*, const void*, float, const void*, const void*, float);
 
 float __fastcall Hook_BldScore_8939C0(void* self, void*, void* tmplPtr, void* skirmishAIPtr, float* outBaseRatio) {
+    OptFuncScope _of(OF_BLD_SCORE);
     if (!g_multiCoreEnabled.load(std::memory_order_relaxed) || !tmplPtr || !skirmishAIPtr || !outBaseRatio) {
         return reinterpret_cast<FnBldScore8939C0>(0x008939C0u)(self, tmplPtr, skirmishAIPtr, outBaseRatio);
     }
@@ -2586,6 +3023,668 @@ float __fastcall Hook_BldScore_8939C0(void* self, void*, void* tmplPtr, void* sk
     return res;
 }
 
+// ---------------------------------------------------------------------------
+// Phase 6A: 100% Bit-Exact Per-Tick Cache + Lock-Free PlayerCompSnap for
+//           AIPowerAdvantageHeuristic::evaluate (0x0089AE70, slot 0x00C5E8C0)
+// ---------------------------------------------------------------------------
+float __fastcall Hook_PwrAdv_89AE70(void* self, void*, void* aiPtr, float* outMinInt) {
+    OptFuncScope _of(OF_PWR_ADV);
+    if (!g_multiCoreEnabled.load(std::memory_order_relaxed) || !self || !aiPtr || !outMinInt) {
+        return g_origPwrAdv89AE70(self, aiPtr, outMinInt);
+    }
+
+    float savedMinInt = *outMinInt;
+    float oneF = *reinterpret_cast<const float*>(0x00BE6200u); // 1.0f
+    if (*outMinInt > oneF) *outMinInt = oneF;
+
+    uintptr_t ai = reinterpret_cast<uintptr_t>(aiPtr);
+    uintptr_t myPlayer = *reinterpret_cast<uintptr_t*>(ai + 0x8A8);
+    if (!myPlayer) return 0.0f;
+    uintptr_t tgtMgr = *reinterpret_cast<uintptr_t*>(ai + 0x6F8);
+    if (!tgtMgr) return 0.0f;
+    uintptr_t curTgt = *reinterpret_cast<uintptr_t*>(tgtMgr + 0x34);
+    if (!curTgt) return 0.0f;
+
+    struct { uintptr_t p0; uint32_t p1; uint32_t p2; uint8_t f; uint8_t pad[3]; } itObj;
+    itObj.p0 = curTgt;
+    itObj.p1 = *reinterpret_cast<uint32_t*>(curTgt + 0x0C);
+    itObj.p2 = *reinterpret_cast<uint32_t*>(curTgt + 0x08);
+    itObj.f  = 0;
+    *reinterpret_cast<uint16_t*>(curTgt + 0x30) += 1u;
+    int32_t enemyId = reinterpret_cast<int32_t(__thiscall*)(void*)>(0x0088A790u)(&itObj);
+    if (itObj.p0) *reinterpret_cast<uint16_t*>(itObj.p0 + 0x30) -= 1u;
+
+    int32_t myId = *reinterpret_cast<int32_t*>(myPlayer + 0x20);
+    uintptr_t paramsPtr = *reinterpret_cast<uintptr_t*>(reinterpret_cast<uintptr_t>(self) + 4);
+    if (!paramsPtr) {
+        *outMinInt = savedMinInt;
+        return g_origPwrAdv89AE70(self, aiPtr, outMinInt);
+    }
+
+    float scoreA = 0.0f, scoreB = 0.0f;
+    bool hit = false;
+    for (uint32_t i = 0; i < g_pwrAdvCacheCount; ++i) {
+        const PwrAdvCacheEntry& ce = g_pwrAdvCache[i];
+        if (ce.myPlayerId == myId && ce.enemyPlayerId == enemyId && ce.paramsPtr == paramsPtr) {
+            scoreA = ce.scoreA;
+            scoreB = ce.scoreB;
+            hit = true;
+            g_pwrAdvHits++;
+            addOptFuncFastHit(OF_PWR_ADV);
+            break;
+        }
+    }
+
+    if (!hit) {
+        const PlayerCompSnap* mySnap = getOrBuildPlayerCompSnap(myId);
+        const PlayerCompSnap* enSnap = getOrBuildPlayerCompSnap(enemyId);
+        if (!mySnap || !enSnap || g_plSnapOverflow) {
+            *outMinInt = savedMinInt;
+            return g_origPwrAdv89AE70(self, aiPtr, outMinInt);
+        }
+
+        Ra3UnitComp myMap, enMap;
+        myMap.init();
+        enMap.init();
+
+        void* objFilter = reinterpret_cast<void*>(paramsPtr + 8);
+        auto fnMatch = reinterpret_cast<uint8_t(__thiscall*)(void*, void*)>(0x007DF6C0u);
+        for (uint32_t i = 0; i < mySnap->unitCnt; ++i) {
+            const CachedPlayerUnit& cu = g_plUnits[mySnap->unitOff + i];
+            if (fnMatch(reinterpret_cast<void*>(cu.obj), objFilter)) {
+                myMap.addId(cu.tmplId, 1u);
+            }
+        }
+        for (uint32_t i = 0; i < enSnap->unitCnt; ++i) {
+            const CachedPlayerUnit& cu = g_plUnits[enSnap->unitOff + i];
+            if (fnMatch(reinterpret_cast<void*>(cu.obj), objFilter)) {
+                enMap.addId(cu.tmplId, 1u);
+            }
+        }
+        if (*reinterpret_cast<const uint8_t*>(paramsPtr + 0x51) != 0) {
+            for (uint32_t s = 0; s < mySnap->structCnt; ++s) {
+                const CachedPlayerStructHist& sh = g_plStructs[mySnap->structOff + s];
+                if (sh.countAlive > 0) myMap.addId(sh.tmplId, sh.countAlive);
+            }
+        }
+        if (*reinterpret_cast<const uint8_t*>(paramsPtr + 0x52) != 0) {
+            for (uint32_t s = 0; s < enSnap->structCnt; ++s) {
+                const CachedPlayerStructHist& sh = g_plStructs[enSnap->structOff + s];
+                if (sh.countAlive > 0) enMap.addId(sh.tmplId, sh.countAlive);
+            }
+        }
+
+        auto fn86F330 = reinterpret_cast<float(__cdecl*)(const void*, const void*)>(0x0086F330u);
+        scoreA = fn86F330(&myMap, &enMap);
+        scoreB = fn86F330(&enMap, &myMap);
+        myMap.destroy();
+        enMap.destroy();
+
+        g_pwrAdvMisses++;
+        if (g_pwrAdvCacheCount < MAX_PWRADV_CACHE) {
+            g_pwrAdvCache[g_pwrAdvCacheCount++] = PwrAdvCacheEntry{myId, enemyId, paramsPtr, scoreA, scoreB};
+        }
+    }
+
+    float cap9999 = *reinterpret_cast<const float*>(0x00C20C78u);
+    uint8_t invert = *reinterpret_cast<const uint8_t*>(paramsPtr + 0x50);
+    float thresh   = *reinterpret_cast<const float*>(paramsPtr + 0x04);
+    float res = 0.0f;
+    if (scoreB > cap9999) {
+        res = invert ? 1.0f : 0.0f;
+    } else if (scoreA > cap9999) {
+        res = invert ? 0.0f : 1.0f;
+    } else if ((scoreB / scoreA) > thresh) {
+        res = invert ? 1.0f : 0.0f;
+    } else {
+        res = invert ? 0.0f : 1.0f;
+    }
+
+    if (g_verifyEnabled) {
+        float vanMinInt = savedMinInt;
+        float vanRes = g_origPwrAdv89AE70(self, aiPtr, &vanMinInt);
+        uint32_t ob = 0, vb = 0, om = 0, vm = 0;
+        std::memcpy(&ob, &res, 4); std::memcpy(&vb, &vanRes, 4);
+        std::memcpy(&om, outMinInt, 4); std::memcpy(&vm, &vanMinInt, 4);
+        g_verifyChecks++;
+        g_verifyPwrAdvChk++;
+        if (ob != vb || om != vm) {
+            g_verifyMismatches++;
+            if (g_logFile && g_verifyMismatchLogs < 32) {
+                g_verifyMismatchLogs++;
+                fprintf(g_logFile, "[VERIFY-MISMATCH] PwrAdv89AE70 res=%.6f/%.6f min=%.6f/%.6f sA=%.4f sB=%.4f\n",
+                        res, vanRes, *outMinInt, vanMinInt, scoreA, scoreB);
+                fflush(g_logFile);
+            }
+        }
+    }
+    return res;
+}
+
+static const Player0FSnap* getOrBuildPlayer0FSnap(int32_t playerId) {
+    for (uint32_t i = 0; i < g_0fSnapCnt; ++i) {
+        if (g_0fSnaps[i].playerId == playerId && g_0fSnaps[i].gen == g_plSnapGen) {
+            g_reuse0FSnapHits++;
+            return &g_0fSnaps[i];
+        }
+    }
+    if (g_0fSnapCnt >= MAX_PL_CACHE_SLOTS) {
+        g_0fOverflow = true;
+        return nullptr;
+    }
+    g_reuse0FSnapBuilds++;
+
+    uintptr_t partMgr     = *reinterpret_cast<uintptr_t*>(0x00CD8D08u);
+    uintptr_t gameLogic   = *reinterpret_cast<uintptr_t*>(ra3::PTR_TheGameLogic);
+    uintptr_t terrainLog  = *reinterpret_cast<uintptr_t*>(0x00CE8F68u);
+    if (!partMgr || !gameLogic || !terrainLog) return nullptr;
+
+    auto fnGetSet    = reinterpret_cast<uintptr_t(__thiscall*)(void*, int32_t, uint32_t)>(0x004E02A0u);
+    auto fnNextNd    = reinterpret_cast<uintptr_t(__cdecl*)(uintptr_t)>(0x00B74A10u);
+    auto fnIsUndWtr  = reinterpret_cast<uint8_t(__thiscall*)(void*, float, float, uint32_t, uint32_t)>(0x0085A780u);
+    auto fnGetCtrlPl = reinterpret_cast<uintptr_t(__thiscall*)(void*)>(0x006DD460u);
+
+    uint32_t tmpCnt = 0;
+    uintptr_t oSet = fnGetSet(reinterpret_cast<void*>(partMgr), playerId, 0x0Fu);
+    if (oSet) {
+        uintptr_t sent = oSet + 4;
+        uintptr_t node = *reinterpret_cast<uintptr_t*>(oSet + 8);
+        while (node && node != sent) {
+            uint32_t objId = *reinterpret_cast<uint32_t*>(node + 0x10);
+            if (objId) {
+                uintptr_t obj = lookupGameLogicObjectMT(gameLogic, objId);
+                if (obj) {
+                    uintptr_t tmpl = *reinterpret_cast<uintptr_t*>(obj + 0x04);
+                    if (tmpl) {
+                        if (tmpCnt < MAX_0F_OBJS) {
+                            float ox = *reinterpret_cast<const float*>(obj + 0x38);
+                            float oy = *reinterpret_cast<const float*>(obj + 0x3C);
+                            uint8_t uw = fnIsUndWtr(reinterpret_cast<void*>(terrainLog), ox, oy, 0u, 0u);
+                            Temp0FItem& it = g_tmp0F[tmpCnt++];
+                            it.obj        = obj;
+                            it.ctrlPlayer = fnGetCtrlPl(reinterpret_cast<void*>(obj));
+                            it.tmplPtr    = tmpl;
+                            it.layerBit   = uw ? 1u : 2u;
+                        } else {
+                            g_0fOverflow = true;
+                        }
+                    }
+                }
+            }
+            node = fnNextNd(node);
+        }
+    }
+
+    uint32_t bktStart = g_0fBktCnt;
+    if (tmpCnt > 0 && !g_0fOverflow) {
+        if (g_0fObjCnt + tmpCnt > MAX_0F_OBJS) {
+            g_0fOverflow = true;
+            return nullptr;
+        }
+        std::sort(g_tmp0F, g_tmp0F + tmpCnt, [](const Temp0FItem& a, const Temp0FItem& b) {
+            if (a.ctrlPlayer != b.ctrlPlayer) return a.ctrlPlayer < b.ctrlPlayer;
+            return a.tmplPtr < b.tmplPtr;
+        });
+
+        uint32_t i = 0;
+        while (i < tmpCnt) {
+            if (g_0fBktCnt >= MAX_0F_BUCKETS) {
+                g_0fOverflow = true;
+                return nullptr;
+            }
+            uintptr_t cp = g_tmp0F[i].ctrlPlayer;
+            uintptr_t tp = g_tmp0F[i].tmplPtr;
+            uint32_t oStart = g_0fObjCnt;
+            uint8_t lMask = 0;
+            while (i < tmpCnt && g_tmp0F[i].ctrlPlayer == cp && g_tmp0F[i].tmplPtr == tp) {
+                g_0fObjs[g_0fObjCnt++] = Cached0FObj{g_tmp0F[i].obj, g_tmp0F[i].layerBit, {0, 0, 0}};
+                lMask |= g_tmp0F[i].layerBit;
+                ++i;
+            }
+            g_0fBkts[g_0fBktCnt++] = Cached0FBucket{cp, tp, oStart, g_0fObjCnt - oStart, lMask, {0, 0, 0}};
+        }
+    }
+    if (g_0fOverflow) return nullptr;
+
+    Player0FSnap& snap = g_0fSnaps[g_0fSnapCnt++];
+    snap.playerId = playerId;
+    snap.bktOff   = bktStart;
+    snap.bktCnt   = g_0fBktCnt - bktStart;
+    snap.gen      = g_plSnapGen;
+    return &snap;
+}
+
+float __fastcall Hook_HasObj_89B9F0(void* self, void*, void* aiPtr, float* outMinInt) {
+    OptFuncScope _of(OF_HAS_OBJ);
+    if (!g_multiCoreEnabled.load(std::memory_order_relaxed) || !self || !aiPtr) {
+        return g_origHasObj89B9F0(self, aiPtr, outMinInt);
+    }
+
+    uintptr_t ai       = reinterpret_cast<uintptr_t>(aiPtr);
+    uintptr_t myPlayer = *reinterpret_cast<uintptr_t*>(ai + 0x8A8);
+    uintptr_t params   = *reinterpret_cast<uintptr_t*>(reinterpret_cast<uintptr_t>(self) + 4);
+    if (!params) {
+        return g_origHasObj89B9F0(self, aiPtr, outMinInt);
+    }
+
+    g_hasObjCalls++;
+    uint8_t invert = *reinterpret_cast<const uint8_t*>(params + 0x78);
+
+    int matched = -1;
+    for (uint32_t i = 0; i < g_hasObjMemoCnt; ++i) {
+        if (g_hasObjMemo[i].paramsPtr == params && g_hasObjMemo[i].myPlayer == myPlayer) {
+            matched = g_hasObjMemo[i].matched;
+            g_hasObjMemoHits++;
+            addOptFuncFastHit(OF_HAS_OBJ);
+            break;
+        }
+    }
+
+    if (matched < 0) {
+        void* filter = reinterpret_cast<void*>(params + 8);
+        uint32_t playerMask = reinterpret_cast<uint32_t(__thiscall*)(void*, void*)>(0x004D93C0u)(
+            filter, reinterpret_cast<void*>(myPlayer));
+        uint32_t wantLayerMask = *reinterpret_cast<const uint32_t*>(params + 4);
+
+        auto fnRelCheck  = reinterpret_cast<uint8_t(__cdecl*)(void*, uintptr_t, uintptr_t, uint32_t)>(0x004D9310u);
+        auto fnTmplCheck = reinterpret_cast<uint8_t(__thiscall*)(void*, uintptr_t, uintptr_t, uintptr_t, uint32_t)>(0x004DFF50u);
+        auto fnStatCheck = reinterpret_cast<uint8_t(__thiscall*)(void*, uintptr_t)>(0x004D9280u);
+        auto fnFullMatch = reinterpret_cast<uint8_t(__thiscall*)(void*, uintptr_t, uintptr_t)>(0x004E39C0u);
+        bool hasShroudRule = (*reinterpret_cast<const uint32_t*>(params + 0x10) != 0);
+
+        matched = 0;
+        int32_t pid = 0;
+        uint32_t pm = playerMask;
+        while (pm != 0 && !matched) {
+            if (pm & 1u) {
+                const Player0FSnap* snap = getOrBuildPlayer0FSnap(pid);
+                if (!snap) {
+                    return g_origHasObj89B9F0(self, aiPtr, outMinInt);
+                }
+                for (uint32_t b = 0; b < snap->bktCnt; ++b) {
+                    const Cached0FBucket& bkt = g_0fBkts[snap->bktOff + b];
+                    if ((bkt.layerMaskUnion & wantLayerMask) == 0) continue;
+                    if (!fnTmplCheck(filter, bkt.tmplPtr, bkt.ctrlPlayer, myPlayer, 1u)) continue;
+                    if (!hasShroudRule) {
+                        if (!fnRelCheck(reinterpret_cast<void*>(params + 0x10), bkt.ctrlPlayer, myPlayer, 1u)) continue;
+                    }
+                    for (uint32_t o = 0; o < bkt.objCnt; ++o) {
+                        const Cached0FObj& co = g_0fObjs[bkt.objOff + o];
+                        if ((co.layerBit & wantLayerMask) == 0) continue;
+                        uint8_t ok = hasShroudRule
+                            ? fnFullMatch(filter, co.obj, myPlayer)
+                            : fnStatCheck(filter, co.obj);
+                        if (ok) {
+                            matched = 1;
+                            break;
+                        }
+                    }
+                    if (matched) break;
+                }
+            }
+            pm >>= 1;
+            pid++;
+        }
+
+        if (g_hasObjMemoCnt < MAX_0F_MEMO) {
+            g_hasObjMemo[g_hasObjMemoCnt++] = HasObjMemoEntry{params, myPlayer, static_cast<uint8_t>(matched), {0, 0, 0}};
+        }
+    }
+
+    float oneF = *reinterpret_cast<const float*>(0x00BE6200u);
+    float res = matched ? (invert ? oneF : 0.0f) : (invert ? 0.0f : oneF);
+
+    if (g_verifyEnabled) {
+        float vanMin = outMinInt ? *outMinInt : 0.0f;
+        float vanRes = g_origHasObj89B9F0(self, aiPtr, outMinInt ? &vanMin : nullptr);
+        uint32_t ob = 0, vb = 0;
+        std::memcpy(&ob, &res, 4); std::memcpy(&vb, &vanRes, 4);
+        g_verifyChecks++;
+        g_verifyHasObjChk++;
+        if (ob != vb) {
+            g_verifyMismatches++;
+            if (g_logFile && g_verifyMismatchLogs < 32) {
+                g_verifyMismatchLogs++;
+                fprintf(g_logFile, "[VERIFY-MISMATCH] HasObj89B9F0 res=%.4f/%.4f matched=%d inv=%u\n",
+                        res, vanRes, matched, static_cast<unsigned>(invert));
+                fflush(g_logFile);
+            }
+        }
+    }
+    return res;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6B: 100% Bit-Exact 4-Layer 5-Core Turbo for BuildGrid::forEachBuildableCell (0x004E7950)
+//   Both call sites in RA3:
+//     - 0x008848B2 (AIHasBuildableSpaceHeuristic 0x00884820 -> 101ms/2s, 33ms/call, 69ms freeze!)
+//     - 0x008C2FF8 (AIBuildableStructure::vfn5C 0x008D7390 -> 41.6ms single-tick freeze!)
+//   4-Layer Bit-Exact Acceleration:
+//     1. Instant 1-cycle empty-cell skip when !(flags & 0x10800) && cell->zoneHead == cell
+//     2. Map-static border + 9-neighbor terrain slope bitmap (eliminates 360,000 getGroundHeight calls!)
+//     3. 5-core parallel disjoint X-column stripe scan (each (x,y) writes only its own cell[+0x0C])
+//     4. Per-tick exact memoization on (grid, playerId, filterOpts[0..9]), invalidated on 0x8D5BB0 & tick end
+// ---------------------------------------------------------------------------
+constexpr uint32_t MAX_BG_STATIC_CELLS = 262144; // up to 512x512 build grid
+uint8_t   g_bgStaticCache[MAX_BG_STATIC_CELLS]{}; // 0=unknown, 1=fail(border/slope), 2=pass
+uintptr_t g_bgStaticGrid = 0;
+uint32_t  g_bgStaticW = 0;
+uint32_t  g_bgStaticH = 0;
+uint32_t  g_bgStaticLastFrame = 0;
+
+struct BgCellXY {
+    uint16_t x;
+    uint16_t y;
+};
+struct BgTickEntry {
+    uintptr_t grid;
+    int32_t   playerId;
+    uint8_t   opts[10];
+    uint16_t  pad;
+    uint32_t  cellOff;
+    uint32_t  cellCnt;
+};
+constexpr uint32_t MAX_BG_TICK_ENTRIES = 64;
+constexpr uint32_t MAX_BG_TICK_CELLS   = 262144;
+BgTickEntry g_bgTickEntries[MAX_BG_TICK_ENTRIES]{};
+uint32_t    g_bgTickEntryCnt = 0;
+BgCellXY    g_bgTickCells[MAX_BG_TICK_CELLS];
+uint32_t    g_bgTickCellCnt = 0;
+uint64_t    g_bgMemoHits = 0;
+uint64_t    g_bgMemoMisses = 0;
+
+// Per-worker stripe buffers for 5-core parallel scan (up to 8 stripes, max 65536 cells each)
+constexpr uint32_t BG_MAX_STRIPES = 8;
+constexpr uint32_t BG_STRIPE_CAP  = 65536;
+BgCellXY g_bgStripeOut[BG_MAX_STRIPES][BG_STRIPE_CAP];
+uint32_t g_bgStripeCnt[BG_MAX_STRIPES]{};
+bool     g_bgStripeOverflow[BG_MAX_STRIPES]{};
+
+inline void invalidateBuildGridTickCache() {
+    g_bgTickEntryCnt = 0;
+    g_bgTickCellCnt  = 0;
+}
+
+inline uint8_t evalBuildCellStatic(uintptr_t grid, int32_t x, int32_t y) {
+    auto fnGridToWorld = reinterpret_cast<void*(__thiscall*)(void*, float*, int32_t, int32_t, int32_t)>(0x004DC8B0u);
+    uintptr_t terrain = *reinterpret_cast<uintptr_t*>(0x00CE8F60u);
+    if (!terrain) return 1u;
+    uintptr_t tVt = *reinterpret_cast<uintptr_t*>(terrain);
+
+    float c0[3], c1[3], c2[3], c3[3];
+    fnGridToWorld(reinterpret_cast<void*>(grid), c0, x,     y,     0);
+    fnGridToWorld(reinterpret_cast<void*>(grid), c1, x + 1, y,     0);
+    fnGridToWorld(reinterpret_cast<void*>(grid), c2, x,     y + 1, 0);
+    fnGridToWorld(reinterpret_cast<void*>(grid), c3, x + 1, y + 1, 0);
+
+    float bounds[6]{};
+    reinterpret_cast<void(__thiscall*)(void*, float*)>(*reinterpret_cast<uintptr_t*>(tVt + 0x38))(
+        reinterpret_cast<void*>(terrain), bounds);
+    float minX = bounds[0], minY = bounds[1], maxX = bounds[3], maxY = bounds[4];
+
+    if (!(c0[0] > minX && maxX > c0[0] && c0[1] > minY && maxY > c0[1])) return 1u;
+    if (!(c1[0] > minX && maxX > c1[0] && c1[1] > minY && maxY > c1[1])) return 1u;
+    if (!(c2[0] > minX && maxX > c2[0] && c2[1] > minY && maxY > c2[1])) return 1u;
+    if (!(c3[0] > minX && maxX > c3[0] && c3[1] > minY && maxY > c3[1])) return 1u;
+
+    auto fnGetH = reinterpret_cast<float(__thiscall*)(void*, const float*, uint32_t)>(*reinterpret_cast<uintptr_t*>(tVt + 0x20));
+    float center[3];
+    fnGridToWorld(reinterpret_cast<void*>(grid), center, x, y, 1);
+    float h0 = fnGetH(reinterpret_cast<void*>(terrain), center, 0u);
+    uintptr_t cfgPtr = *reinterpret_cast<uintptr_t*>(0x00CE97FCu);
+    float maxDiff = cfgPtr ? *reinterpret_cast<const float*>(cfgPtr + 4) : 0.0f;
+
+    for (int32_t dx = -1; dx <= 1; ++dx) {
+        for (int32_t dy = -1; dy <= 1; ++dy) {
+            if (dx == 0 && dy == 0) continue;
+            float nb[3];
+            fnGridToWorld(reinterpret_cast<void*>(grid), nb, x + dx, y + dy, 1);
+            float hN = fnGetH(reinterpret_cast<void*>(terrain), nb, 0u);
+            float diff = h0 - hN;
+            if (diff < 0.0f) diff = -diff;
+            if (diff > maxDiff) return 1u;
+        }
+    }
+    return 2u;
+}
+
+struct BuildGridParallelCtx {
+    uintptr_t   grid;
+    uintptr_t   colBegin;
+    uint32_t    width;
+    uint32_t    height;
+    int32_t     playerId;
+    const void* filterOpts;
+    uint32_t    flags;
+    bool        fastEmptySkip;
+    bool        useStaticCache;
+    uint32_t    numStripes;
+};
+
+static void parallelBuildGridStripe(uint32_t stripeIdx, void* userCtx) {
+    const BuildGridParallelCtx& ctx = *reinterpret_cast<const BuildGridParallelCtx*>(userCtx);
+    uint32_t xStart = (ctx.width * stripeIdx) / ctx.numStripes;
+    uint32_t xEnd   = (ctx.width * (stripeIdx + 1u)) / ctx.numStripes;
+
+    auto fn4E7480 = reinterpret_cast<uint32_t(__thiscall*)(void*, int32_t, uint32_t, uint32_t, uint32_t)>(0x004E7480u);
+    auto fn4E08F0 = reinterpret_cast<void(__thiscall*)(void*, int32_t, int32_t, const void*, int32_t)>(0x004E08F0u);
+
+    uint32_t outCnt = 0;
+    bool overflow = false;
+    BgCellXY* outBuf = g_bgStripeOut[stripeIdx];
+
+    for (uint32_t x = xStart; x < xEnd; ++x) {
+        uintptr_t colPtr  = ctx.colBegin + x * 16u;
+        uintptr_t cellBeg = *reinterpret_cast<uintptr_t*>(colPtr);
+        uintptr_t cellEnd = *reinterpret_cast<uintptr_t*>(colPtr + 4);
+        if (cellBeg == cellEnd) continue;
+        uint32_t colH = static_cast<uint32_t>((cellEnd - cellBeg) / 28u);
+        uint32_t baseIdx = x * ctx.height;
+
+        for (uint32_t y = 0; y < colH; ++y) {
+            uintptr_t cell = cellBeg + y * 28u;
+            // Layer 1: 1-cycle empty-cell reject when !(flags & 0x10800) && cell->zones is empty
+            if (ctx.fastEmptySkip && *reinterpret_cast<uintptr_t*>(cell) == cell) {
+                continue;
+            }
+            if (fn4E7480(reinterpret_cast<void*>(cell), ctx.playerId, 0u, 3u, ctx.flags) != 0) {
+                continue;
+            }
+            // Layer 2: Map-static border + 9-neighbor terrain slope check
+            uint8_t st = 0;
+            if (ctx.useStaticCache && y < ctx.height) {
+                st = g_bgStaticCache[baseIdx + y];
+                if (st == 0) {
+                    st = evalBuildCellStatic(ctx.grid, static_cast<int32_t>(x), static_cast<int32_t>(y));
+                    g_bgStaticCache[baseIdx + y] = st;
+                }
+            } else {
+                st = evalBuildCellStatic(ctx.grid, static_cast<int32_t>(x), static_cast<int32_t>(y));
+            }
+            if (st == 1u) {
+                *reinterpret_cast<uint32_t*>(cell + 0x0C) = 1u;
+                continue;
+            }
+            *reinterpret_cast<uint32_t*>(cell + 0x0C) = 0u;
+            fn4E08F0(reinterpret_cast<void*>(ctx.grid), static_cast<int32_t>(x), static_cast<int32_t>(y), ctx.filterOpts, ctx.playerId);
+            if (*reinterpret_cast<uint32_t*>(cell + 0x0C) == 0u) {
+                if (outCnt < BG_STRIPE_CAP) {
+                    outBuf[outCnt++] = BgCellXY{static_cast<uint16_t>(x), static_cast<uint16_t>(y)};
+                } else {
+                    overflow = true;
+                }
+            }
+        }
+    }
+    g_bgStripeCnt[stripeIdx] = outCnt;
+    g_bgStripeOverflow[stripeIdx] = overflow;
+}
+
+// Recording callback used ONLY under RA3REVO_VERIFY=1 to shadow-compare vanilla 0x004E7950
+struct BgVerifyRecCb {
+    void*    vtable;
+    uint32_t count;
+    uint32_t hash;
+    uint32_t stopAt;
+};
+static uint32_t __fastcall BgVerifyRec_OnCell(void* self, void*, int32_t x, int32_t y) {
+    BgVerifyRecCb* cb = reinterpret_cast<BgVerifyRecCb*>(self);
+    cb->count++;
+    cb->hash = (cb->hash * 16777619u) ^ (static_cast<uint32_t>(x) * 65537u + static_cast<uint32_t>(y));
+    return (cb->stopAt != 0 && cb->count >= cb->stopAt) ? 1u : 0u;
+}
+static void* g_bgVerifyRecVt[1] = { reinterpret_cast<void*>(&BgVerifyRec_OnCell) };
+
+void __fastcall Hook_BuildGrid_4E7950(void* gridPtr, void*, int32_t playerId, const void* filterOpts, void* callback) {
+    OptFuncScope _of(OF_BLD_GRID);
+    uintptr_t retAddr = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    if (retAddr == 0x008848B7u) g_reuseBgCaller8848B2++;
+    else if (retAddr == 0x008C2FFDu) g_reuseBgCaller8C2FF8++;
+    auto fnOrig = reinterpret_cast<void(__thiscall*)(void*, int32_t, const void*, void*)>(0x004E7950u);
+    if (!g_multiCoreEnabled.load(std::memory_order_relaxed) || !gridPtr || !filterOpts || !callback) {
+        fnOrig(gridPtr, playerId, filterOpts, callback);
+        return;
+    }
+
+    uintptr_t grid     = reinterpret_cast<uintptr_t>(gridPtr);
+    uintptr_t colBegin = *reinterpret_cast<uintptr_t*>(grid + 0x24);
+    uintptr_t colEnd   = *reinterpret_cast<uintptr_t*>(grid + 0x28);
+    if (colBegin >= colEnd) return;
+    uint32_t width = static_cast<uint32_t>((colEnd - colBegin) / 16u);
+    uintptr_t firstBeg = *reinterpret_cast<uintptr_t*>(colBegin);
+    uintptr_t firstEnd = *reinterpret_cast<uintptr_t*>(colBegin + 4);
+    uint32_t height = (firstEnd > firstBeg) ? static_cast<uint32_t>((firstEnd - firstBeg) / 28u) : 0u;
+    if (width == 0 || height == 0) {
+        fnOrig(gridPtr, playerId, filterOpts, callback);
+        return;
+    }
+
+    // Reset map-static border/slope cache on map change or load-game
+    uint32_t curFrame = readSimFrame();
+    bool useStatic = (width * height <= MAX_BG_STATIC_CELLS);
+    if (useStatic && (grid != g_bgStaticGrid || width != g_bgStaticW || height != g_bgStaticH || curFrame < g_bgStaticLastFrame)) {
+        std::memset(g_bgStaticCache, 0, width * height);
+        g_bgStaticGrid = grid;
+        g_bgStaticW    = width;
+        g_bgStaticH    = height;
+    }
+    g_bgStaticLastFrame = curFrame;
+
+    auto fnCbOnCell = reinterpret_cast<uint32_t(__thiscall*)(void*, int32_t, int32_t)>(
+        *reinterpret_cast<uintptr_t*>(*reinterpret_cast<uintptr_t*>(callback)));
+
+    // Layer 4: Per-tick exact memoization check on (grid, playerId, filterOpts[0..9])
+    uint8_t keyOpts[10];
+    std::memcpy(keyOpts, filterOpts, 10);
+    int hitIdx = -1;
+    for (uint32_t i = 0; i < g_bgTickEntryCnt; ++i) {
+        const BgTickEntry& e = g_bgTickEntries[i];
+        if (e.grid == grid && e.playerId == playerId && std::memcmp(e.opts, keyOpts, 10) == 0) {
+            hitIdx = static_cast<int>(i);
+            break;
+        }
+    }
+
+    uint32_t cellOff = 0, cellCnt = 0;
+    if (hitIdx >= 0) {
+        g_bgMemoHits++;
+        g_reuseBgMemoHitsCum++;
+        addOptFuncFastHit(OF_BLD_GRID);
+        cellOff = g_bgTickEntries[hitIdx].cellOff;
+        cellCnt = g_bgTickEntries[hitIdx].cellCnt;
+    } else {
+        g_bgMemoMisses++;
+        uint32_t flags = *reinterpret_cast<const uint32_t*>(filterOpts);
+        BuildGridParallelCtx ctx{};
+        ctx.grid           = grid;
+        ctx.colBegin       = colBegin;
+        ctx.width          = width;
+        ctx.height         = height;
+        ctx.playerId       = playerId;
+        ctx.filterOpts     = filterOpts;
+        ctx.flags          = flags;
+        ctx.fastEmptySkip  = ((flags & 0x10800u) == 0u);
+        ctx.useStaticCache = useStatic;
+        uint32_t nStripes  = g_pool.workerCount() + 1u;
+        if (nStripes > BG_MAX_STRIPES) nStripes = BG_MAX_STRIPES;
+        if (width < nStripes * 4u) nStripes = 1u;
+        ctx.numStripes = nStripes;
+
+        if (nStripes >= 2u) {
+            g_pool.parallelFor(nStripes, &parallelBuildGridStripe, &ctx);
+        } else {
+            parallelBuildGridStripe(0, &ctx);
+        }
+
+        uint32_t total = 0;
+        bool anyOvf = false;
+        for (uint32_t s = 0; s < nStripes; ++s) {
+            total += g_bgStripeCnt[s];
+            if (g_bgStripeOverflow[s]) anyOvf = true;
+        }
+        if (anyOvf) {
+            fnOrig(gridPtr, playerId, filterOpts, callback);
+            return;
+        }
+
+        if (g_bgTickEntryCnt < MAX_BG_TICK_ENTRIES && g_bgTickCellCnt + total <= MAX_BG_TICK_CELLS) {
+            cellOff = g_bgTickCellCnt;
+            for (uint32_t s = 0; s < nStripes; ++s) {
+                uint32_t sc = g_bgStripeCnt[s];
+                if (sc > 0) {
+                    std::memcpy(&g_bgTickCells[g_bgTickCellCnt], g_bgStripeOut[s], sc * sizeof(BgCellXY));
+                    g_bgTickCellCnt += sc;
+                }
+            }
+            cellCnt = total;
+            BgTickEntry& ne = g_bgTickEntries[g_bgTickEntryCnt++];
+            ne.grid     = grid;
+            ne.playerId = playerId;
+            std::memcpy(ne.opts, keyOpts, 10);
+            ne.cellOff  = cellOff;
+            ne.cellCnt  = cellCnt;
+        } else {
+            // Replay directly from stripes without caching
+            for (uint32_t s = 0; s < nStripes; ++s) {
+                for (uint32_t j = 0; j < g_bgStripeCnt[s]; ++j) {
+                    if (fnCbOnCell(callback, g_bgStripeOut[s][j].x, g_bgStripeOut[s][j].y) == 1u) return;
+                }
+            }
+            return;
+        }
+    }
+
+    // Replay exact ordered (x, y) list to caller's callback
+    uint32_t optDelivered = 0;
+    uint32_t optHash = 2166136261u;
+    bool stoppedEarly = false;
+    for (uint32_t i = 0; i < cellCnt; ++i) {
+        const BgCellXY& c = g_bgTickCells[cellOff + i];
+        optDelivered++;
+        optHash = (optHash * 16777619u) ^ (static_cast<uint32_t>(c.x) * 65537u + static_cast<uint32_t>(c.y));
+        if (fnCbOnCell(callback, c.x, c.y) == 1u) {
+            stoppedEarly = true;
+            break;
+        }
+    }
+
+    if (g_verifyEnabled) {
+        BgVerifyRecCb vanCb{ g_bgVerifyRecVt, 0u, 2166136261u, stoppedEarly ? optDelivered : 0u };
+        fnOrig(gridPtr, playerId, filterOpts, &vanCb);
+        g_verifyChecks++;
+        g_verifyBldGridChk++;
+        if (vanCb.count != optDelivered || vanCb.hash != optHash) {
+            g_verifyMismatches++;
+            if (g_logFile && g_verifyMismatchLogs < 32) {
+                g_verifyMismatchLogs++;
+                fprintf(g_logFile, "[VERIFY-MISMATCH] BuildGrid4E7950 pid=%d cnt=%u/%u hash=0x%08X/0x%08X\n",
+                        playerId, optDelivered, vanCb.count, optHash, vanCb.hash);
+                fflush(g_logFile);
+            }
+        }
+    }
+}
+
 void __cdecl Hook_Eng_RenderWait() {
     int64_t t0 = qpcNow();
     reinterpret_cast<FnVoidCdecl>(ra3::FN_Eng_RenderWait)();
@@ -2614,6 +3713,7 @@ uint64_t g_squad70CAC0FastHits = 0;
 uint64_t g_squad70CAC0FullRuns = 0;
 
 void __fastcall Hook_AIUpd_70CAC0(void* self, void*) {
+    OptFuncScope _of(OF_SQUAD_OPT);
     if (!g_multiCoreEnabled.load(std::memory_order_relaxed)) {
         reinterpret_cast<FnVoidThiscall>(0x0070CAC0u)(self);
         return;
@@ -2704,6 +3804,7 @@ void __fastcall Hook_AIUpd_70CAC0(void* self, void*) {
                         }
                         if (ok) base[0x0B] = 1;
                         g_squad70CAC0FastHits++;
+                        addOptFuncFastHit(OF_SQUAD_OPT);
                         return;
                     }
                     break;
@@ -3022,6 +4123,7 @@ static int eval690680Fast(void* obj, int* goalXY, uint32_t layer, int rMinus, in
 }
 
 static uint8_t __cdecl Hook_69C160_ShortCircuit(void* obj, void* ctxPtr) {
+    OptFuncScope _of(OF_PATH_69C160);
     uint64_t c0 = g_xrayEnabled ? rdtscNow() : 0;
     g_pass690680Ctx = nullptr;
     if (!g_multiCoreEnabled.load(std::memory_order_relaxed)) {
@@ -3043,6 +4145,7 @@ static uint8_t __cdecl Hook_69C160_ShortCircuit(void* obj, void* ctxPtr) {
     int occ = eval690680Fast(obj, goalXY, layer, rMinus, rPlus, ignId, &sawBldg);
     if (occ != 0 && !sawBldg) {
         g_p69C160ShortCut++;
+        addOptFuncFastHit(OF_PATH_69C160);
         if (g_verifyEnabled) {
             uint8_t ctxCopy[0x3C];
             std::memcpy(ctxCopy, ctxPtr, sizeof(ctxCopy));
@@ -3078,6 +4181,7 @@ static uint8_t __cdecl Hook_69C160_ShortCircuit(void* obj, void* ctxPtr) {
 
 static int __cdecl Hook_690680_BoolOnly(void* obj, void* skipRect, int* goalXY, uint32_t layer,
                                         int rMinus, int rPlus, uint32_t flagByte, uint32_t ignoreId) {
+    OptFuncScope _of(OF_PATH_690680);
     uint64_t c0 = g_xrayEnabled ? rdtscNow() : 0;
     if (!g_multiCoreEnabled.load(std::memory_order_relaxed) || skipRect != nullptr || flagByte != 0) {
         int r = reinterpret_cast<Fn690680>(0x00690680u)(obj, skipRect, goalXY, layer, rMinus, rPlus, flagByte, ignoreId);
@@ -3088,6 +4192,8 @@ static int __cdecl Hook_690680_BoolOnly(void* obj, void* skipRect, int* goalXY, 
     int result = 0;
     if (g_pass690680Ctx == reinterpret_cast<void*>(goalXY) && g_pass690680Obj == obj && g_pass690680IgnoreId == ignoreId) {
         g_pass690680Ctx = nullptr;
+        g_reuse69CHandoffHits++;
+        addOptFuncFastHit(OF_PATH_690680);
         result = 0;
     } else {
         g_pass690680Ctx = nullptr;
@@ -3201,12 +4307,18 @@ void flushProfilerReport(int64_t nowQpc, uint64_t nowRdtsc) {
     if (windowMs < 2000.0) return;
 
     uint64_t dCycles = nowRdtsc - g_windowStartRdtsc;
-    if (dCycles > 0) g_rdtscToMs = windowMs / static_cast<double>(dCycles);
+    if (dCycles > 0) {
+        g_rdtscToMs = windowMs / static_cast<double>(dCycles);
+        g_cumRdtscCycles += dCycles;
+        g_cumWallMs += windowMs;
+    }
 
     uint32_t curSimFrame = readSimFrame();
     uint32_t dSimFrames = (curSimFrame >= g_windowStartSimFrame) ? (curSimFrame - g_windowStartSimFrame) : 0;
     double renderFps = g_stats[B_GAME_ENGINE].calls / (windowMs / 1000.0);
     double simHz     = dSimFrames / (windowMs / 1000.0);
+    g_lastRenderFps  = renderFps;
+    updateWindowTitleHud();
 
     uint32_t modCounts[4]{};
     readUpdateModuleCounts(modCounts);
@@ -3314,8 +4426,46 @@ void flushProfilerReport(int64_t nowQpc, uint64_t nowRdtsc) {
                 }
             }
         }
+        if (g_heurStatCount > 0) {
+            // Print Top-5 AIBuildState::evalScore heuristics
+            HeurStat* sorted[MAX_HEUR_STATS];
+            for (uint32_t i = 0; i < g_heurStatCount; ++i) sorted[i] = &g_heurStats[i];
+            std::sort(sorted, sorted + g_heurStatCount, [](const HeurStat* a, const HeurStat* b) {
+                return a->totalQpc > b->totalQpc;
+            });
+            fprintf(g_logFile, "BldState-Heur Top-5 (PwrAdvHit=%llu/%llu, HasObjMemo=%llu/%llu, BldGridMemo=%llu/%llu): ",
+                    static_cast<unsigned long long>(g_pwrAdvHits),
+                    static_cast<unsigned long long>(g_pwrAdvHits + g_pwrAdvMisses),
+                    static_cast<unsigned long long>(g_hasObjMemoHits),
+                    static_cast<unsigned long long>(g_hasObjCalls),
+                    static_cast<unsigned long long>(g_bgMemoHits),
+                    static_cast<unsigned long long>(g_bgMemoHits + g_bgMemoMisses));
+            uint32_t show = g_heurStatCount < 5u ? g_heurStatCount : 5u;
+            for (uint32_t i = 0; i < show; ++i) {
+                double totMs = (static_cast<double>(sorted[i]->totalQpc) * 1000.0) / static_cast<double>(g_qpcFreq.QuadPart);
+                double maxMs = (static_cast<double>(sorted[i]->maxQpc) * 1000.0) / static_cast<double>(g_qpcFreq.QuadPart);
+                fprintf(g_logFile, "[fn=0x%08X n=%u tot=%.2fms max=%.2fms] ",
+                        static_cast<unsigned>(sorted[i]->fn), sorted[i]->calls, totMs, maxMs);
+            }
+            fprintf(g_logFile, "\n");
+            g_heurStatCount = 0;
+            g_pwrAdvHits = 0;
+            g_pwrAdvMisses = 0;
+            g_hasObjMemoHits = 0;
+            g_hasObjCalls = 0;
+            g_bgMemoHits = 0;
+            g_bgMemoMisses = 0;
+        }
+        if (g_xrayEnabled && (g_wsLoopCalls > 0 || g_wsTailCalls > 0)) {
+            double lMs = (static_cast<double>(g_wsLoopQpc) * 1000.0) / static_cast<double>(g_qpcFreq.QuadPart);
+            double tMs = (static_cast<double>(g_wsTailQpc) * 1000.0) / static_cast<double>(g_qpcFreq.QuadPart);
+            fprintf(g_logFile, "WeapSet-XRay: Loop(vt=0x%08X fn=0x%08X n=%u tot=%.2fms %.2f%%) | Tail(vt=0x%08X fn=0x%08X n=%u tot=%.2fms %.2f%%)\n",
+                    static_cast<unsigned>(g_wsLoopVt), static_cast<unsigned>(g_wsLoopFn), g_wsLoopCalls, lMs, (lMs / windowMs) * 100.0,
+                    static_cast<unsigned>(g_wsTailVt), static_cast<unsigned>(g_wsTailFn), g_wsTailCalls, tMs, (tMs / windowMs) * 100.0);
+            g_wsLoopQpc = 0; g_wsTailQpc = 0; g_wsLoopCalls = 0; g_wsTailCalls = 0;
+        }
         if (g_verifyEnabled) {
-            fprintf(g_logFile, "[VERIFY] TotalChecks=%llu | Mismatches=%llu | Benign470=%llu | (AiSkip=%llu, Dir786=%llu, Crush=%llu, Squad=%llu, Team=%llu, Stage1=%llu, P690680=%llu, P69C160=%llu, StratTgt=%llu, BldScore=%llu)\n",
+            fprintf(g_logFile, "[VERIFY] TotalChecks=%llu | Mismatches=%llu | Benign470=%llu | (AiSkip=%llu, Dir786=%llu, Crush=%llu, Squad=%llu, Team=%llu, Stage1=%llu, P690680=%llu, P69C160=%llu, StratTgt=%llu, BldScore=%llu, PwrAdv=%llu, HasObj=%llu, BldGrid=%llu)\n",
                     static_cast<unsigned long long>(g_verifyChecks),
                     static_cast<unsigned long long>(g_verifyMismatches),
                     static_cast<unsigned long long>(g_verifyBenign470),
@@ -3328,7 +4478,37 @@ void flushProfilerReport(int64_t nowQpc, uint64_t nowRdtsc) {
                     static_cast<unsigned long long>(g_verify690680Chk),
                     static_cast<unsigned long long>(g_verify69C160Chk),
                     static_cast<unsigned long long>(g_verifyStratTgtChk),
-                    static_cast<unsigned long long>(g_verifyBldScoreChk));
+                    static_cast<unsigned long long>(g_verifyBldScoreChk),
+                    static_cast<unsigned long long>(g_verifyPwrAdvChk),
+                    static_cast<unsigned long long>(g_verifyHasObjChk),
+                    static_cast<unsigned long long>(g_verifyBldGridChk));
+        }
+
+        if (g_cumRdtscCycles > 0 && g_cumWallMs > 0.0) {
+            double cumMsPerCyc = g_cumWallMs / static_cast<double>(g_cumRdtscCycles);
+            fprintf(g_logFile, "[OPT-REUSE] CompSnap=%llu/%llu Snap0F=%llu/%llu SkirmComp=%llu/%llu P69CHandoff=%llu BldGridCallers=(8848B2:%llu,8C2FF8:%llu,memo:%llu)\n",
+                    static_cast<unsigned long long>(g_reuseCompSnapHits),
+                    static_cast<unsigned long long>(g_reuseCompSnapBuilds),
+                    static_cast<unsigned long long>(g_reuse0FSnapHits),
+                    static_cast<unsigned long long>(g_reuse0FSnapBuilds),
+                    static_cast<unsigned long long>(g_reuseSkirmCompHits),
+                    static_cast<unsigned long long>(g_reuseSkirmCompBuilds),
+                    static_cast<unsigned long long>(g_reuse69CHandoffHits),
+                    static_cast<unsigned long long>(g_reuseBgCaller8848B2),
+                    static_cast<unsigned long long>(g_reuseBgCaller8C2FF8),
+                    static_cast<unsigned long long>(g_reuseBgMemoHitsCum));
+            for (int k = 0; k < OF_COUNT; ++k) {
+                const OptFuncStat& c = g_optFuncCum[k];
+                double totMs = c.cycles * cumMsPerCyc;
+                double avgUs = c.calls ? ((totMs * 1000.0) / static_cast<double>(c.calls)) : 0.0;
+                double maxMs = c.maxCycles * cumMsPerCyc;
+                fprintf(g_logFile, "[OPT-CUM] %-22s calls=%-8llu fast=%-8llu total_ms=%8.3f avg_us=%8.2f max_ms=%7.3f\n",
+                        kOptFuncNames[k],
+                        static_cast<unsigned long long>(c.calls),
+                        static_cast<unsigned long long>(c.fastHits),
+                        totMs, avgUs, maxMs);
+            }
+            std::memset(g_optFuncWin, 0, sizeof(g_optFuncWin));
         }
 
         if (g_xrayEnabled && g_rdtscToMs > 0.0) {
@@ -3459,6 +4639,194 @@ void flushProfilerReport(int64_t nowQpc, uint64_t nowRdtsc) {
     g_windowStartSimFrame = curSimFrame;
 }
 
+inline void updateWindowTitleHud() {
+    HWND hwnd = getGameMainHwnd();
+    if (!hwnd) return;
+    char buf[160]{};
+    const char* f7 = g_pathUnlockEnabled.load(std::memory_order_relaxed) ? "ON" : "OFF";
+    const char* f8 = g_multiCoreEnabled.load(std::memory_order_relaxed) ? "ON" : "OFF";
+    const char* f9 = g_affinityEnabled.load(std::memory_order_relaxed) ? "ON" : "OFF";
+    if (g_autoAbvEnabled && g_abvState != ABV_IDLE) {
+        const char* st = "WAIT";
+        if (g_abvState == ABV_WARMUP) st = "WARMUP";
+        else if (g_abvState == ABV_OFF) st = "1/3 F8=OFF";
+        else if (g_abvState == ABV_ON) st = "2/3 F8=ON";
+        else if (g_abvState == ABV_VERIFY) st = "3/3 VERIFY";
+        else if (g_abvState == ABV_DONE) st = "DONE!";
+        double el = (g_abvPhaseStartQpc > 0 && (g_abvState == ABV_OFF || g_abvState == ABV_ON || g_abvState == ABV_VERIFY))
+            ? ((qpcNow() - g_abvPhaseStartQpc) * g_qpcToMs / 1000.0) : 0.0;
+        if (g_abvState == ABV_OFF || g_abvState == ABV_ON || g_abvState == ABV_VERIFY) {
+            std::snprintf(buf, sizeof(buf), "RA3Revo [AUTO %s %.0f/%us] | F7:%s F8:%s | %.1f FPS",
+                          st, el, g_autoAbvSec, f7, f8, g_lastRenderFps);
+        } else {
+            std::snprintf(buf, sizeof(buf), "RA3Revo [AUTO %s] | F7:%s F8:%s | %.1f FPS",
+                          st, f7, f8, g_lastRenderFps);
+        }
+    } else {
+        std::snprintf(buf, sizeof(buf), "Red Alert 3 | RA3Revo [F7:%s F8:%s F9:%s%s] | %.1f FPS",
+                      f7, f8, f9, g_verifyEnabled ? " VERIFY" : "", g_lastRenderFps);
+    }
+    SetWindowTextA(hwnd, buf);
+}
+
+static void dumpAutoAbvPhase(const char* phaseName, int64_t nowQpc, uint64_t nowTsc, uint32_t curSimFrame) {
+    if (!g_logFile) return;
+    double wallMs = (nowQpc - g_abvPhaseStartQpc) * g_qpcToMs;
+    uint64_t dTsc = (nowTsc > g_abvPhaseStartTsc) ? (nowTsc - g_abvPhaseStartTsc) : 1u;
+    double msPerCyc = wallMs / static_cast<double>(dTsc);
+    uint32_t dSim = (curSimFrame >= g_abvPhaseStartFrm) ? (curSimFrame - g_abvPhaseStartFrm) : 0u;
+    double avgFps = (wallMs > 1.0) ? (g_abvPhaseRenderCnt / (wallMs / 1000.0)) : 0.0;
+    double avgSim = (wallMs > 1.0) ? (dSim / (wallMs / 1000.0)) : 0.0;
+
+    fprintf(g_logFile, "\n[AUTO-ABV-BEGIN] PHASE=%s\n", phaseName);
+    fprintf(g_logFile, "[AUTO-ABV-SUMMARY] PHASE=%s SimFrames=%u AvgFPS=%.2f AvgSimHz=%.2f WallMs=%.1f FrameRange=%u..%u\n",
+            phaseName, dSim, avgFps, avgSim, wallMs, g_abvPhaseStartFrm, curSimFrame);
+    fprintf(g_logFile, "[OPT-REUSE] CompSnap=%llu/%llu Snap0F=%llu/%llu SkirmComp=%llu/%llu P69CHandoff=%llu BldGridCallers=(8848B2:%llu,8C2FF8:%llu,memo:%llu)\n",
+            static_cast<unsigned long long>(g_reuseCompSnapHits),
+            static_cast<unsigned long long>(g_reuseCompSnapBuilds),
+            static_cast<unsigned long long>(g_reuse0FSnapHits),
+            static_cast<unsigned long long>(g_reuse0FSnapBuilds),
+            static_cast<unsigned long long>(g_reuseSkirmCompHits),
+            static_cast<unsigned long long>(g_reuseSkirmCompBuilds),
+            static_cast<unsigned long long>(g_reuse69CHandoffHits),
+            static_cast<unsigned long long>(g_reuseBgCaller8848B2),
+            static_cast<unsigned long long>(g_reuseBgCaller8C2FF8),
+            static_cast<unsigned long long>(g_reuseBgMemoHitsCum));
+    for (int k = 0; k < OF_COUNT; ++k) {
+        const OptFuncStat& c = g_optFuncCum[k];
+        double totMs = c.cycles * msPerCyc;
+        double avgUs = c.calls ? ((totMs * 1000.0) / static_cast<double>(c.calls)) : 0.0;
+        double maxMs = c.maxCycles * msPerCyc;
+        fprintf(g_logFile, "[OPT-CUM] %-22s calls=%-8llu fast=%-8llu total_ms=%8.3f avg_us=%8.2f max_ms=%7.3f\n",
+                kOptFuncNames[k],
+                static_cast<unsigned long long>(c.calls),
+                static_cast<unsigned long long>(c.fastHits),
+                totMs, avgUs, maxMs);
+    }
+    if (g_verifyEnabled) {
+        fprintf(g_logFile, "[VERIFY] TotalChecks=%llu | Mismatches=%llu | Benign470=%llu | (AiSkip=%llu, Dir786=%llu, Crush=%llu, Squad=%llu, Team=%llu, Stage1=%llu, P690680=%llu, P69C160=%llu, StratTgt=%llu, BldScore=%llu, PwrAdv=%llu, HasObj=%llu, BldGrid=%llu)\n",
+                static_cast<unsigned long long>(g_verifyChecks),
+                static_cast<unsigned long long>(g_verifyMismatches),
+                static_cast<unsigned long long>(g_verifyBenign470),
+                static_cast<unsigned long long>(g_verifyAiSkipChk),
+                static_cast<unsigned long long>(g_verifyDir786Chk),
+                static_cast<unsigned long long>(g_verifyCrushChk),
+                static_cast<unsigned long long>(g_verifySquadChk),
+                static_cast<unsigned long long>(g_verifyTeamChk),
+                static_cast<unsigned long long>(g_verifyS1Chk),
+                static_cast<unsigned long long>(g_verify690680Chk),
+                static_cast<unsigned long long>(g_verify69C160Chk),
+                static_cast<unsigned long long>(g_verifyStratTgtChk),
+                static_cast<unsigned long long>(g_verifyBldScoreChk),
+                static_cast<unsigned long long>(g_verifyPwrAdvChk),
+                static_cast<unsigned long long>(g_verifyHasObjChk),
+                static_cast<unsigned long long>(g_verifyBldGridChk));
+    }
+    fprintf(g_logFile, "[AUTO-ABV-END] PHASE=%s\n\n", phaseName);
+    fflush(g_logFile);
+}
+
+static void clearAllRuntimeCaches() {
+    g_teamGrpCacheCount = 0;
+    g_pass690680Ctx = nullptr;
+    std::memset(g_goalPassCache, 0, sizeof(g_goalPassCache));
+    resetZoneCandCache();
+    invalidateBuildGridTickCache();
+    g_bgStaticGrid = 0;
+    resetOptFuncCum();
+}
+
+static void stepAutoAbvStateMachine(int64_t nowQpc, uint64_t nowTsc) {
+    if (!g_autoAbvEnabled || g_abvState == ABV_IDLE || g_abvState == ABV_DONE) return;
+    uint32_t sf = readSimFrame();
+
+    if (g_abvState == ABV_WAIT_SIM) {
+        if (sf > 0) {
+            if (g_abvInitFrame == 0) g_abvInitFrame = sf;
+            else if (sf >= g_abvInitFrame + 3u) {
+                g_abvState = ABV_WARMUP;
+                g_abvPhaseStartQpc = nowQpc;
+                g_abvPhaseStartTsc = nowTsc;
+                g_abvPhaseStartFrm = sf;
+                g_abvPhaseRenderCnt = 0;
+                if (g_logFile) {
+                    fprintf(g_logFile, "[AUTO-ABV] Simulation live (frame=%u). Warming up 4s before OFF -> ON -> VERIFY (%us each)...\n", sf, g_autoAbvSec);
+                    fflush(g_logFile);
+                }
+                updateWindowTitleHud();
+            }
+        }
+        return;
+    }
+
+    g_abvPhaseRenderCnt++;
+    double elapsedSec = (nowQpc - g_abvPhaseStartQpc) * g_qpcToMs / 1000.0;
+    double targetSec = (g_abvState == ABV_WARMUP) ? 4.0 : static_cast<double>(g_autoAbvSec);
+    if (elapsedSec < targetSec) return;
+
+    if (g_abvState == ABV_WARMUP) {
+        g_multiCoreEnabled.store(false);
+        g_verifyEnabled = false;
+        clearAllRuntimeCaches();
+        g_abvState = ABV_OFF;
+        g_abvPhaseStartQpc = nowQpc;
+        g_abvPhaseStartTsc = nowTsc;
+        g_abvPhaseStartFrm = sf;
+        g_abvPhaseRenderCnt = 0;
+        playToneAsync(660, 70);
+        if (g_logFile) {
+            fprintf(g_logFile, "[AUTO-ABV] Starting Phase 1/3: F8=OFF (pure vanilla baseline, %us, frame=%u)\n", g_autoAbvSec, sf);
+            fflush(g_logFile);
+        }
+        updateWindowTitleHud();
+    } else if (g_abvState == ABV_OFF) {
+        dumpAutoAbvPhase("OFF", nowQpc, nowTsc, sf);
+        g_multiCoreEnabled.store(true);
+        g_verifyEnabled = false;
+        clearAllRuntimeCaches();
+        g_abvState = ABV_ON;
+        g_abvPhaseStartQpc = nowQpc;
+        g_abvPhaseStartTsc = nowTsc;
+        g_abvPhaseStartFrm = sf;
+        g_abvPhaseRenderCnt = 0;
+        playToneAsync(1046, 70);
+        if (g_logFile) {
+            fprintf(g_logFile, "[AUTO-ABV] Starting Phase 2/3: F8=ON (full RA3Revo engine, %us, frame=%u)\n", g_autoAbvSec, sf);
+            fflush(g_logFile);
+        }
+        updateWindowTitleHud();
+    } else if (g_abvState == ABV_ON) {
+        dumpAutoAbvPhase("ON", nowQpc, nowTsc, sf);
+        g_multiCoreEnabled.store(true);
+        g_verifyEnabled = true;
+        resetVerifyCounters();
+        clearAllRuntimeCaches();
+        g_abvState = ABV_VERIFY;
+        g_abvPhaseStartQpc = nowQpc;
+        g_abvPhaseStartTsc = nowTsc;
+        g_abvPhaseStartFrm = sf;
+        g_abvPhaseRenderCnt = 0;
+        playToneAsync(1318, 70);
+        if (g_logFile) {
+            fprintf(g_logFile, "[AUTO-ABV] Starting Phase 3/3: F8=ON + VERIFY=1 (live shadow determinism, %us, frame=%u)\n", g_autoAbvSec, sf);
+            fflush(g_logFile);
+        }
+        updateWindowTitleHud();
+    } else if (g_abvState == ABV_VERIFY) {
+        dumpAutoAbvPhase("VERIFY", nowQpc, nowTsc, sf);
+        g_verifyEnabled = false;
+        g_multiCoreEnabled.store(true);
+        clearAllRuntimeCaches();
+        g_abvState = ABV_DONE;
+        playToneAsync(880, 80, 1175, 80, 1568, 160);
+        if (g_logFile) {
+            fprintf(g_logFile, "[AUTO-ABV] ALL 3 PHASES COMPLETE! Restored F8=ON (VERIFY=OFF).\n");
+            fflush(g_logFile);
+        }
+        updateWindowTitleHud();
+    }
+}
+
 void __fastcall Hook_GameEngineUpdate(void* self, void*) {
     if (g_mainThreadId == 0) g_mainThreadId = GetCurrentThreadId();
     if (!g_affinityApplied.exchange(true)) applyThreadAffinity(g_affinityEnabled.load());
@@ -3471,6 +4839,8 @@ void __fastcall Hook_GameEngineUpdate(void* self, void*) {
         bool next = !g_pathUnlockEnabled.load();
         g_pathUnlockEnabled.store(next);
         applyPathfindUnlock(next, true);
+        playToneAsync(next ? 880 : 660, 55, next ? 1320 : 440, 70);
+        updateWindowTitleHud();
     }
     f7WasDown = f7Down;
 
@@ -3479,10 +4849,9 @@ void __fastcall Hook_GameEngineUpdate(void* self, void*) {
     if (f8Down && !f8WasDown) {
         bool next = !g_multiCoreEnabled.load();
         g_multiCoreEnabled.store(next);
-        g_teamGrpCacheCount = 0;
-        g_pass690680Ctx = nullptr;
-        std::memset(g_goalPassCache, 0, sizeof(g_goalPassCache));
-        resetZoneCandCache();
+        clearAllRuntimeCaches();
+        playToneAsync(next ? 880 : 660, 55, next ? 1320 : 440, 70);
+        updateWindowTitleHud();
         if (g_logFile) {
             fprintf(g_logFile, "[F8 MULTI-CORE] %s (%u Zen4 worker threads)\n",
                     next ? "ENABLED" : "DISABLED", g_pool.workerCount());
@@ -3528,6 +4897,8 @@ void __fastcall Hook_GameEngineUpdate(void* self, void*) {
         bool next = !g_affinityEnabled.load();
         g_affinityEnabled.store(next);
         applyThreadAffinity(next);
+        playToneAsync(next ? 880 : 660, 55, next ? 1320 : 440, 70);
+        updateWindowTitleHud();
     }
     f9WasDown = f9Down;
 
@@ -3537,6 +4908,7 @@ void __fastcall Hook_GameEngineUpdate(void* self, void*) {
     recordSample(B_GAME_ENGINE, t1 - t0);
 
     uint64_t r1 = rdtscNow();
+    stepAutoAbvStateMachine(t1, r1);
     if (g_windowStartQpc == 0) {
         g_windowStartQpc = t1;
         g_windowStartRdtsc = r1;
@@ -3901,7 +5273,7 @@ static void dispatchDirV3(uintptr_t selfColl, uintptr_t otherObj, void* pt, void
                 else if (*reinterpret_cast<uint32_t*>(selfAI + 0x180) == 0 &&
                          *reinterpret_cast<uint32_t*>(selfAI + 0x184) == 0 &&
                          !isObjMutated(selfObj)) {
-                    int cached = lookupGoalPass0(selfObj, curFrame);
+                    int cached = lookupGoalPass0(selfObj, g_goalPassGen);
                     if (cached == 1) {
                         g_b56PassCacheHit++;
                         cnt.specSkp++;
@@ -3913,7 +5285,7 @@ static void dispatchDirV3(uintptr_t selfColl, uintptr_t otherObj, void* pt, void
                         reinterpret_cast<void*(__thiscall*)(void*, float*)>(0x006EF670u)(reinterpret_cast<void*>(selfAI), gp);
                         uint8_t p0 = reinterpret_cast<uint8_t(__cdecl*)(void*, float*, uint32_t)>(0x0069D240u)(
                             reinterpret_cast<void*>(selfObj), gp, 0u);
-                        storeGoalPass0(selfObj, curFrame, p0 != 0);
+                        storeGoalPass0(selfObj, g_goalPassGen, p0 != 0);
                         if (p0 != 0) {
                             g_b56PassCacheHit++;
                             cnt.specSkp++;
@@ -4009,15 +5381,18 @@ static void dispatchDirV3(uintptr_t selfColl, uintptr_t otherObj, void* pt, void
                     if (reinterpret_cast<FnBoolThiscall>(ra3::FN_AI_Sub6EF8A0)(reinterpret_cast<void*>(ai)) != 0 ||
                         *reinterpret_cast<uint32_t*>(selfObj + 0x26C) != b26C) {
                         markObjMutated(selfObj);
+                        bumpGoalPassGen();
                     }
                 } else if (*reinterpret_cast<uint32_t*>(selfObj + 0x26C) != b26C ||
                            *reinterpret_cast<uintptr_t*>(ai + 0x150) != b150 ||
                            *reinterpret_cast<uintptr_t*>(ai + 0x478) != b478) {
                     markObjMutated(selfObj);
+                    bumpGoalPassGen();
                 }
             } else {
                 if (mode == 2) { cnt.dirtyRe++; isDirtyFallback = true; }
                 cnt.fullRan++;
+                bumpGoalPassGen();
                 ObjCollSnap sSelf{}, sOther{};
                 sSelf.capture(selfObj);
                 sOther.capture(otherObj);
@@ -4052,8 +5427,8 @@ static void dispatchDirV3(uintptr_t selfColl, uintptr_t otherObj, void* pt, void
             reinterpret_cast<FnObjOnCollide>(fn)(reinterpret_cast<void*>(mod), reinterpret_cast<void*>(otherObj), pt, norm);
             g_s3OtherModCalls++;
             if (g_xrayEnabled) g_s3CrushRan++;
-            if (sSelf.changed(selfObj)) markObjMutated(selfObj);
-            if (sOther.changed(otherObj)) markObjMutated(otherObj);
+            if (sSelf.changed(selfObj)) { markObjMutated(selfObj); bumpGoalPassGen(); }
+            if (sOther.changed(otherObj)) { markObjMutated(otherObj); bumpGoalPassGen(); }
         } else {
             if ((otherBits & 0x02u) == 0) {
                 if (g_verifyEnabled && (fn == 0x007C8940u || fn == 0x006D40E0u || fn == 0x007CD250u)) {
@@ -4074,8 +5449,8 @@ static void dispatchDirV3(uintptr_t selfColl, uintptr_t otherObj, void* pt, void
             reinterpret_cast<FnObjOnCollide>(fn)(reinterpret_cast<void*>(mod), reinterpret_cast<void*>(otherObj), pt, norm);
             g_s3OtherModCalls++;
             if (g_xrayEnabled) { g_s3NonCrushRan++; g_s3HotOtherFn = fn; }
-            if (sSelf.changed(selfObj)) markObjMutated(selfObj);
-            if (sOther.changed(otherObj)) markObjMutated(otherObj);
+            if (sSelf.changed(selfObj)) { markObjMutated(selfObj); bumpGoalPassGen(); }
+            if (sOther.changed(otherObj)) { markObjMutated(otherObj); bumpGoalPassGen(); }
         }
     }
 }
@@ -4089,12 +5464,16 @@ void __fastcall Hook_CollisionUpdate(void* self, void*) {
         *reinterpret_cast<uint8_t*>(inner + ra3::OFF_CollInner_InUpdate) = 1;
 
         bool runMT = g_multiCoreEnabled.load(std::memory_order_relaxed);
+        static uint32_t s_lastCollPairs = 0;
         int64_t t1 = qpcNow();
-        if (runMT) {
+        uint64_t cS1_0 = rdtscNow();
+        if (runMT && s_lastCollPairs >= 1024u) {
             runParallelStage1Reset(inner);
+            addOptFuncFastHit(OF_COLL_STAGE1);
         } else {
             reinterpret_cast<FnVoidThiscall>(ra3::FN_Coll_Stage1_Reset)(reinterpret_cast<void*>(inner));
         }
+        recordOptFunc(OF_COLL_STAGE1, rdtscNow() - cS1_0);
         int64_t t2 = qpcNow();
         recordSample(B_COLL_STAGE1_RESET, t2 - t1);
 
@@ -4104,6 +5483,7 @@ void __fastcall Hook_CollisionUpdate(void* self, void*) {
 
         uint32_t totP = 0, needP = 0, s1P = 0, maxCh = 0;
         bool okCollect = collectCollJobsSafe(inner, &totP, &needP, &s1P, &maxCh);
+        s_lastCollPairs = totP;
         g_collTel.totalPairsSum += totP;
         if (totP > g_collTel.totalPairsMax) g_collTel.totalPairsMax = totP;
         g_collTel.needNarrowSum += needP;
@@ -4128,7 +5508,8 @@ void __fastcall Hook_CollisionUpdate(void* self, void*) {
             }
         }
 
-        if (runMT && okCollect && g_collJobCount >= 64) {
+        uint64_t cS3_0 = rdtscNow();
+        if (runMT && okCollect && g_collJobCount >= 256) {
             int64_t tm0 = qpcNow();
             uint32_t nJobs = g_collJobCount;
             uint32_t nMetas = g_objMetaCount;
@@ -4156,6 +5537,7 @@ void __fastcall Hook_CollisionUpdate(void* self, void*) {
 
             // Deterministic Sequential Main-Thread Dispatch in EXACT original hash-bucket order!
             resetMutatedSet();
+            bumpGoalPassGen();
             MainDispatchCounters cnt{};
             for (uint32_t i = 0; i < nJobs; ++i) {
                 const CollJob& j = g_collJobs[i];
@@ -4180,6 +5562,7 @@ void __fastcall Hook_CollisionUpdate(void* self, void*) {
                         uintptr_t vtB = *reinterpret_cast<uintptr_t*>(cB);
                         void* objB = reinterpret_cast<void*(__thiscall*)(void*)>(*reinterpret_cast<uintptr_t*>(vtB + 0x0C))(reinterpret_cast<void*>(cB));
                         reinterpret_cast<FnObjOnCollide>(*reinterpret_cast<uintptr_t*>(vtA + 0x24))(reinterpret_cast<void*>(cA), objB, pt, norm);
+                        bumpGoalPassGen();
                         cA = *reinterpret_cast<uintptr_t*>(j.nodeA + 0x04);
                         cB = *reinterpret_cast<uintptr_t*>(j.nodeB + 0x04);
                         if (cA && cB) {
@@ -4230,10 +5613,13 @@ void __fastcall Hook_CollisionUpdate(void* self, void*) {
             g_aiCollDirectRan.fetch_add(cnt.directRan, std::memory_order_relaxed);
             g_aiCollDirtyFallback.fetch_add(cnt.dirtyRe, std::memory_order_relaxed);
             g_aiCollDispatched.fetch_add(cnt.fullRan, std::memory_order_relaxed);
+            addOptFuncFastHit(OF_COLL_STAGE3);
+            recordOptFunc(OF_COLL_STAGE3, rdtscNow() - cS3_0);
             recordSample(B_COLL_STAGE3_NARROW, qpcNow() - tm1);
         } else {
             int64_t t4 = qpcNow();
             reinterpret_cast<FnVoidThiscall>(ra3::FN_Coll_Stage3_Narrow)(reinterpret_cast<void*>(inner));
+            recordOptFunc(OF_COLL_STAGE3, rdtscNow() - cS3_0);
             recordSample(B_COLL_STAGE3_NARROW, qpcNow() - t4);
         }
 
@@ -4403,6 +5789,20 @@ DWORD WINAPI InitThread(LPVOID) {
     if (hasFlag(L"RA3REVO_STRESS_TOGGLE", L"ra3revo_stress_toggle.flag")) {
         g_stressToggle = true;
     }
+    if (hasFlag(L"RA3REVO_AUTO_ABV", L"ra3revo_auto_abv.flag")) {
+        g_autoAbvEnabled = true;
+        g_abvState = ABV_WAIT_SIM;
+        // Optional custom duration in flag file (default 20s per phase)
+        std::wstring fp = g_dllDir + L"\\ra3revo_auto_abv.flag";
+        FILE* ff = _wfsopen(fp.c_str(), L"r", _SH_DENYNO);
+        if (ff) {
+            unsigned sec = 0;
+            if (fscanf_s(ff, "%u", &sec) == 1 && sec >= 5 && sec <= 180) {
+                g_autoAbvSec = sec;
+            }
+            fclose(ff);
+        }
+    }
 
     g_vehHandle = AddVectoredExceptionHandler(1, &CrashVehHandler);
 
@@ -4452,6 +5852,15 @@ DWORD WINAPI InitThread(LPVOID) {
     installStatic("AIStrategyMgr::update",   ra3::VTSLOT_AIStrategyMgr_Update, ra3::FN_AIStrategyMgr_Update, reinterpret_cast<void*>(&Hook_AIStrategyMgr_Update), &g_origAIStrategyMgrUpd);
     installStatic("AIEconomyMgr::update",    ra3::VTSLOT_AIEconomyMgr_Update,  ra3::FN_AIEconomyMgr_Update,  reinterpret_cast<void*>(&Hook_AIEconomyMgr_Update),  &g_origAIEconomyMgrUpd);
     installStatic("AIEmergMgr::update",      ra3::VTSLOT_AIEmergMgr_Update,    ra3::FN_AIEmergMgr_Update,    reinterpret_cast<void*>(&Hook_AIEmergMgr_Update),    &g_origAIEmergMgrUpd);
+    installStatic("AIBaseBuilder::update",   0x00C5F910u,                      0x008CCDC0u,                  reinterpret_cast<void*>(&Hook_AIBaseBuilder_Update), &g_origAIBaseBldrUpd);
+    installStatic("AIUpgSci::update",        0x00C5F390u,                      0x008D8A10u,                  reinterpret_cast<void*>(&Hook_AIUpgSci_Update),      &g_origAIUpgSciUpd);
+    installStatic("AIBuildState::update",    0x00C60324u,                      0x008899F0u,                  reinterpret_cast<void*>(&Hook_AIBuildState_Update),  &g_origAIBuildStateUpd);
+    installStatic("AIBuildStruct::vfn5C",    0x00C60294u,                      0x008D7390u,                  reinterpret_cast<void*>(&Hook_AIBuildStruct5C),      &g_origAIBuildStruct5C);
+    installStatic("AIPwrAdvHeur(89AE70)",    0x00C5E8C0u,                      0x0089AE70u,                  reinterpret_cast<void*>(&Hook_PwrAdv_89AE70),        &g_origPwrAdv89AE70);
+    installStatic("AIHasObjHeur(89B9F0)",    0x00C5E8E8u,                      0x0089B9F0u,                  reinterpret_cast<void*>(&Hook_HasObj_89B9F0),        &g_origHasObj89B9F0);
+    if (g_xrayEnabled) {
+        installStatic("WeaponSetUpd(XRay)",  0x00C458D4u,                      0x006F7B30u,                  reinterpret_cast<void*>(&Hook_WeaponSetUpd_XRay),    &g_origWeaponSetUpd);
+    }
     installStatic("AIStrat->Target(8C8E60)", 0x00C60DE4u,                      0x008C8E60u,                  reinterpret_cast<void*>(&Hook_Strat_8C8E60),         &g_origStrat8C8E60);
     // Note: ObjColl::TestNarrow & ObjColl::OnCollide vtable hooks intentionally removed (zero 1M-call RDTSC overhead!)
 
@@ -4507,6 +5916,13 @@ DWORD WINAPI InitThread(LPVOID) {
     installCall("AIBuild->sub_8C5490",     ra3::SITE_AIBuild_8C5490,       ra3::FN_AIBuild_8C5490,     reinterpret_cast<void*>(&Hook_AIBuild_8C5490));
     installCall("AIBuild->PlaceScan1",     ra3::SITE_AIBuild_8D5BB0,       ra3::FN_AIBuild_8D5BB0,     reinterpret_cast<void*>(&Hook_AIBuild_8D5BB0));
     installCall("AIBuild->PlaceScan2",     ra3::SITE_AIBuild_8D5BB0_2,     ra3::FN_AIBuild_8D5BB0,     reinterpret_cast<void*>(&Hook_AIBuild_8D5BB0));
+    installCall("AIBuildState->Eval",      0x00889A3Cu,                    0x00889960u,                reinterpret_cast<void*>(&Hook_AIBuildState_Eval889960));
+    installCall("BuildGrid->4E7950_1",     0x008848B2u,                    0x004E7950u,                reinterpret_cast<void*>(&Hook_BuildGrid_4E7950));
+    installCall("BuildGrid->4E7950_2",     0x008C2FF8u,                    0x004E7950u,                reinterpret_cast<void*>(&Hook_BuildGrid_4E7950));
+    installCall("FireWeap->79F9F0_1",      0x007AA832u,                    0x0079F9F0u,                reinterpret_cast<void*>(&Hook_FireWeap_79F9F0));
+    installCall("FireWeap->79F9F0_2",      0x007AA84Fu,                    0x0079F9F0u,                reinterpret_cast<void*>(&Hook_FireWeap_79F9F0));
+    installCall("FW->Nuggets(714170)",     0x00790EA8u,                    0x00714170u,                reinterpret_cast<void*>(&Hook_FW_Nuggets_714170));
+    installCall("FW->sub_75A5D0",          0x00790ECCu,                    0x0075A5D0u,                reinterpret_cast<void*>(&Hook_FW_75A5D0));
 
     // AIStrategyMgr & GameEngine (RenderWait / FXParticles) X-Ray
     installCall("AIStrat->sub_89D720",     ra3::SITE_AIStrat_89D720,       ra3::FN_AIStrat_89D720,     reinterpret_cast<void*>(&Hook_AIStrat_89D720));

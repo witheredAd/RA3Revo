@@ -65,6 +65,37 @@ DEFAULT_OUT_DIR = (
 )
 SOURCE_PREFIX = r"data\maps\official\map_mp_6_feasel1\map_mp_6_feasel1"
 
+# Purpose-built multi-map test suite presets:
+#   m1-stress  : Caldera of Chaos (6P land chokepoint) + 72-unit waves -> Collision MT + SquadOpt + Pathfind
+#   m2-aibuild : Archipelago/Island 6P (map_mp_6_feasel3, heavy water+land) -> AI BuildGrid + BldScore + HasObj + PwrAdv
+#   m3-aistrat : Open multi-front 6P (map_mp_6_ssmith2, 660x660 open) -> AI StratTarget + Team SSE2 + Dispersed combat
+MAP_PRESETS: dict[str, dict[str, object]] = {
+    "m1-stress": {
+        "name": "RA3Revo_StressBench",
+        "source": r"data\maps\official\map_mp_6_feasel1\map_mp_6_feasel1",
+        "ai_bench": False,
+        "wave_interval": 5,
+        "wave_scale": 1,
+        "desc": "M1_CollPileup: 6P chokepoint wave stress (Collision MT, AI_OnColl, Crush, SquadOpt, Path 69C160/690680)",
+    },
+    "m2-aibuild": {
+        "name": "RA3Revo_M2_AIBuildFull",
+        "source": r"data\maps\official\map_mp_6_feasel3\map_mp_6_feasel3",
+        "ai_bench": True,
+        "wave_interval": 10,
+        "wave_scale": 0,
+        "desc": "M2_AIBuildFull: 6P island/water+land pure-AI build & expansion stress (BuildGrid 4E7950, BldScore, HasObj, PwrAdv)",
+    },
+    "m3-aistrat": {
+        "name": "RA3Revo_M3_AIStratOpen",
+        "source": r"data\maps\official\map_mp_6_ssmith2\map_mp_6_ssmith2",
+        "ai_bench": True,
+        "wave_interval": 10,
+        "wave_scale": 0,
+        "desc": "M3_AIStratOpen: 6P open multi-front dispersed AI combat (AIStrat Target 8C8E60, Team SSE2, WeaponSet/FireWeap)",
+    },
+}
+
 # 100% verified vanilla RA3 1.12 object templates (lowercase as written by WorldBuilder)
 PLAYER_WAVES: list[tuple[str, str, list[str]]] = [
     (
@@ -353,14 +384,19 @@ def inject_stress_scripts(
                 [pack_param(11, pstr=f"Player_{i}"), pack_param(0, pint=500000)],
             )
         )
-        init_actions.append(
-            make_action(
-                ck,
-                487,
-                "PLAYER_SET_BASE_POWER",
-                [pack_param(11, pstr=f"Player_{i}"), pack_param(0, pint=10000)],
+        # IMPORTANT: Do NOT grant +10,000 base power in ai_bench mode!
+        # In RA3, Power Plants are hard object prerequisites for the tech tree
+        # (Refinery -> War Factory -> Tech 2 -> Tech 3 / Superweapons).
+        # Free base power makes the AI skip Power Plants and stay stuck at Tier 1!
+        if not ai_bench:
+            init_actions.append(
+                make_action(
+                    ck,
+                    487,
+                    "PLAYER_SET_BASE_POWER",
+                    [pack_param(11, pstr=f"Player_{i}"), pack_param(0, pint=10000)],
+                )
             )
-        )
     # Immediate opening clash wave (skipped in --ai-bench so all armies & teams are real AI-built!)
     if not ai_bench and wave_scale > 0:
         init_actions.extend(build_wave_actions(ck, wave_scale=wave_scale))
@@ -453,40 +489,34 @@ def verify_map(map_path: pathlib.Path) -> None:
         )
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description="Generate RA3Revo vanilla 6P stress / AI-bench maps.")
-    ap.add_argument("--big", type=pathlib.Path, default=DEFAULT_BIG)
-    ap.add_argument("--out-dir", type=pathlib.Path, default=None)
-    ap.add_argument("--ai-bench", action="store_true", help="Generate RA3Revo_AIBench (unlimited cash/power, zero script units -> pure AI BuildMgr + Team::Micro stress)")
-    ap.add_argument("--wave-interval", type=int, default=None, help="Seconds between waves/refills (default 5, or 10 for --ai-bench)")
-    ap.add_argument("--wave-scale", type=int, default=1, help="Multiplier for units per wave (default 1 = 72 units)")
-    args = ap.parse_args()
-
-    if args.out_dir is None:
-        args.out_dir = DEFAULT_OUT_DIR.parent / ("RA3Revo_AIBench" if args.ai_bench else "RA3Revo_StressBench")
-    if args.wave_interval is None:
-        args.wave_interval = 10 if args.ai_bench else 5
-
+def build_one_map(
+    big_path: pathlib.Path,
+    source_prefix: str,
+    out_dir: pathlib.Path,
+    *,
+    ai_bench: bool,
+    wave_interval: int,
+    wave_scale: int,
+) -> None:
     t0 = time.time()
-    map_entry = f"{SOURCE_PREFIX}.map"
-    tga_entry = f"{SOURCE_PREFIX}.tga"
-    art_entry = f"{SOURCE_PREFIX}_art.tga"
+    map_entry = f"{source_prefix}.map"
+    tga_entry = f"{source_prefix}.tga"
+    art_entry = f"{source_prefix}_art.tga"
 
-    print(f"[1/4] Extracting base 6P map from {args.big} ...")
-    entries = read_big_entries(args.big, {map_entry, tga_entry, art_entry})
+    print(f"[1/4] Extracting base 6P map ({source_prefix.split(chr(92))[-1]}) from {big_path} ...")
+    entries = read_big_entries(big_path, {map_entry, tga_entry, art_entry})
     d1 = unpack_raw_refpack(entries[map_entry])
     raw_ckmp = refpack_decompress(d1)
     ck = CkMpFile.from_bytes(raw_ckmp)
     print(f"      Base map unpacked: {len(raw_ckmp):,} bytes, {len(ck.strings)} strings, {len(ck.chunks)} chunks")
 
-    if args.ai_bench:
-        print(f"[2/4] Injecting native vanilla RA3 AIBench scripts (cash refill every {args.wave_interval}s, zero script units) ...")
+    if ai_bench:
+        print(f"[2/4] Injecting native vanilla RA3 AIBench scripts (cash refill every {wave_interval}s, zero script units) ...")
     else:
-        print(f"[2/4] Injecting native vanilla RA3 stress scripts (interval={args.wave_interval}s, scale={args.wave_scale}x = {72 * args.wave_scale} units/wave) ...")
-    inject_stress_scripts(ck, wave_interval_sec=args.wave_interval, wave_scale=args.wave_scale, ai_bench=args.ai_bench)
+        print(f"[2/4] Injecting native vanilla RA3 stress scripts (interval={wave_interval}s, scale={wave_scale}x = {72 * wave_scale} units/wave) ...")
+    inject_stress_scripts(ck, wave_interval_sec=wave_interval, wave_scale=wave_scale, ai_bench=ai_bench)
 
     print("[3/4] Serializing & RefPack-compressing map + preview TGA assets ...")
-    out_dir: pathlib.Path = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
     map_name = out_dir.name
     map_out = out_dir / f"{map_name}.map"
@@ -506,7 +536,50 @@ def main() -> None:
 
     print("[4/4] Running lossless round-trip & script parse verification ...")
     verify_map(map_out)
-    print(f"DONE in {time.time() - t0:.2f}s! Map installed at: {out_dir}")
+    print(f"DONE in {time.time() - t0:.2f}s! Map installed at: {out_dir}\n")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Generate RA3Revo vanilla 6P purpose-built benchmark maps.")
+    ap.add_argument("--big", type=pathlib.Path, default=DEFAULT_BIG)
+    ap.add_argument("--out-dir", type=pathlib.Path, default=None)
+    ap.add_argument(
+        "--preset",
+        choices=[*MAP_PRESETS.keys(), "all"],
+        default=None,
+        help="Generate a purpose-built benchmark map preset (m1-stress, m2-aibuild, m3-aistrat, or all).",
+    )
+    ap.add_argument("--ai-bench", action="store_true", help="Legacy alias: generate RA3Revo_AIBench on map_mp_6_feasel1")
+    ap.add_argument("--wave-interval", type=int, default=None, help="Seconds between waves/refills (default 5, or 10 for --ai-bench)")
+    ap.add_argument("--wave-scale", type=int, default=1, help="Multiplier for units per wave (default 1 = 72 units)")
+    args = ap.parse_args()
+
+    if args.preset is not None:
+        keys = list(MAP_PRESETS.keys()) if args.preset == "all" else [args.preset]
+        for k in keys:
+            cfg = MAP_PRESETS[k]
+            print(f"=== Preset [{k}]: {cfg['desc']} ===")
+            out_dir = args.out_dir if (args.out_dir and len(keys) == 1) else (DEFAULT_OUT_DIR.parent / str(cfg["name"]))
+            build_one_map(
+                args.big,
+                str(cfg["source"]),
+                out_dir,
+                ai_bench=bool(cfg["ai_bench"]),
+                wave_interval=args.wave_interval if args.wave_interval is not None else int(cfg["wave_interval"]),
+                wave_scale=args.wave_scale if (args.wave_scale != 1 or not cfg["ai_bench"]) else int(cfg["wave_scale"]),
+            )
+        return
+
+    out_dir = args.out_dir or (DEFAULT_OUT_DIR.parent / ("RA3Revo_AIBench" if args.ai_bench else "RA3Revo_StressBench"))
+    wave_interval = args.wave_interval if args.wave_interval is not None else (10 if args.ai_bench else 5)
+    build_one_map(
+        args.big,
+        SOURCE_PREFIX,
+        out_dir,
+        ai_bench=args.ai_bench,
+        wave_interval=wave_interval,
+        wave_scale=args.wave_scale,
+    )
 
 
 if __name__ == "__main__":

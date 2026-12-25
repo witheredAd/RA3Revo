@@ -10,8 +10,10 @@
 # Runtime profiler logs & benchmark captures
 engine/ra3revo_profile.log
 engine/ra3revo_frames.csv
+engine/ra3revo_*.flag
 benchmarks/*.log
 benchmarks/*.csv
+benchmarks/scorecard_*.md
 benchmarks/*.RA3Replay
 benchmarks/*.RA3Skirmish
 

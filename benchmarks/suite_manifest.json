@@ -1,0 +1,69 @@
+{
+  "description": "RA3Revo Multi-Map Per-Function Evaluation & Determinism Suite Manifest",
+  "scenarios": [
+    {
+      "id": "M1_CollPileup",
+      "purpose": "6P chokepoint pileup (Caldera of Chaos) - Collision 5-core MT, AI_OnColl, Crush, SquadOpt, Path 69C160/690680",
+      "mapName": "RA3Revo_StressBench",
+      "saveFile": "benchmarks/seed_origin_phase3.RA3Skirmish",
+      "mode": "vanilla",
+      "durationSec": 20,
+      "targets": {
+        "Coll_Stage1_998010":    { "minCalls": 60,    "verifyKeys": ["Stage1"],                 "minVerify": 40 },
+        "Coll_Stage3_NarrowMT":  { "minCalls": 60,    "verifyKeys": ["AiSkip", "Dir786", "Crush"], "minVerify": 1000 },
+        "Team_Update_842D90":    { "minCalls": 5000,  "verifyKeys": ["Team"],                   "minVerify": 1000 },
+        "Squad_70CAC0":          { "minCalls": 50000, "verifyKeys": ["Squad"],                  "minVerify": 2000 },
+        "Path_69C160":           { "minCalls": 50000, "verifyKeys": ["P69C160"],                "minVerify": 5000 },
+        "Path_690680":           { "minCalls": 20000, "verifyKeys": ["P690680"],                "minVerify": 5000 },
+        "AIStrat_Target_8C8E60": { "minCalls": 1000,  "verifyKeys": ["StratTgt"],               "minVerify": 500 },
+        "AIBld_Score_8939C0":    { "minCalls": 200,   "verifyKeys": ["BldScore"],               "minVerify": 100 },
+        "AIPwrAdv_89AE70":       { "minCalls": 15,    "verifyKeys": ["PwrAdv"],                 "minVerify": 10 },
+        "AIHasObj_89B9F0":       { "minCalls": 200,   "verifyKeys": ["HasObj"],                 "minVerify": 100 }
+      }
+    },
+    {
+      "id": "M2_LightAI",
+      "purpose": "6P light-load + pure AI heuristics regression guard (ensures zero MT overhead regression on light scenes + tests BldScore, HasObj, PwrAdv, Team)",
+      "mapName": "RA3Revo_M2_AIBuildFull",
+      "saveFile": "benchmarks/m2_aibuild_seed.RA3Skirmish",
+      "mode": "vanilla",
+      "durationSec": 20,
+      "targets": {
+        "AIBld_Score_8939C0":    { "minCalls": 150,   "verifyKeys": ["BldScore"],               "minVerify": 100 },
+        "AIPwrAdv_89AE70":       { "minCalls": 15,    "verifyKeys": ["PwrAdv"],                 "minVerify": 10 },
+        "AIHasObj_89B9F0":       { "minCalls": 150,   "verifyKeys": ["HasObj"],                 "minVerify": 100 },
+        "Team_Update_842D90":    { "minCalls": 2000,  "verifyKeys": ["Team"],                   "minVerify": 500 }
+      }
+    },
+    {
+      "id": "M3_AIStratOpen",
+      "purpose": "6P open multi-front dispersed combat - AIStrat Target 8C8E60, Team SSE2, SquadOpt without chokepoint pileup",
+      "mapName": "RA3Revo_M3_AIStratOpen",
+      "saveFile": "benchmarks/m3_aistrat_seed.RA3Skirmish",
+      "mode": "vanilla",
+      "durationSec": 25,
+      "targets": {
+        "AIStrat_Target_8C8E60": { "minCalls": 500,   "verifyKeys": ["StratTgt"],               "minVerify": 300 },
+        "Team_Update_842D90":    { "minCalls": 2000,  "verifyKeys": ["Team"],                   "minVerify": 500 },
+        "Squad_70CAC0":          { "minCalls": 5000,  "verifyKeys": ["Squad"],                  "minVerify": 1000 },
+        "AIBld_Score_8939C0":    { "minCalls": 150,   "verifyKeys": ["BldScore"],               "minVerify": 100 },
+        "AIHasObj_89B9F0":       { "minCalls": 150,   "verifyKeys": ["HasObj"],                 "minVerify": 100 }
+      }
+    },
+    {
+      "id": "M4_CoronaReal",
+      "purpose": "Real Corona Mod 3.259 + PathXF match save - BuildGrid 4E7950, HasObj, PwrAdv, BldScore & RA3EngineFixer parity",
+      "mapName": "Corona PathXF",
+      "saveFile": "benchmarks/corona_pathxf_seed2.RA3Skirmish",
+      "mode": "corona-manual",
+      "durationSec": 30,
+      "targets": {
+        "BuildGrid_4E7950":      { "minCalls": 10,    "verifyKeys": ["BldGrid"],                "minVerify": 10 },
+        "AIHasObj_89B9F0":       { "minCalls": 150,   "verifyKeys": ["HasObj"],                 "minVerify": 100 },
+        "AIPwrAdv_89AE70":       { "minCalls": 15,    "verifyKeys": ["PwrAdv"],                 "minVerify": 10 },
+        "AIBld_Score_8939C0":    { "minCalls": 100,   "verifyKeys": ["BldScore"],               "minVerify": 50 },
+        "Team_Update_842D90":    { "minCalls": 2000,  "verifyKeys": ["Team"],                   "minVerify": 500 }
+      }
+    }
+  ]
+}
