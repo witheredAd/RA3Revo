@@ -4381,21 +4381,26 @@ DWORD WINAPI InitThread(LPVOID) {
         return 1;
     }
 
-    // Allow automated A/B testing & verification via env vars
-    wchar_t envBuf[16]{};
-    if (GetEnvironmentVariableW(L"RA3REVO_NO_MT", envBuf, 16) > 0 && envBuf[0] == L'1') {
+    // Allow automated A/B testing & verification via env vars OR flag files next to DLL (for CoronaLauncher --launch)
+    auto hasFlag = [](const wchar_t* envName, const wchar_t* flagFile) -> bool {
+        wchar_t envBuf[16]{};
+        if (GetEnvironmentVariableW(envName, envBuf, 16) > 0 && envBuf[0] == L'1') return true;
+        std::wstring fp = g_dllDir + L"\\" + flagFile;
+        return GetFileAttributesW(fp.c_str()) != INVALID_FILE_ATTRIBUTES;
+    };
+    if (hasFlag(L"RA3REVO_NO_MT", L"ra3revo_no_mt.flag")) {
         g_multiCoreEnabled.store(false);
     }
-    if (GetEnvironmentVariableW(L"RA3REVO_NO_F7", envBuf, 16) > 0 && envBuf[0] == L'1') {
+    if (hasFlag(L"RA3REVO_NO_F7", L"ra3revo_no_f7.flag")) {
         g_pathUnlockEnabled.store(false);
     }
-    if (GetEnvironmentVariableW(L"RA3REVO_VERIFY", envBuf, 16) > 0 && envBuf[0] == L'1') {
+    if (hasFlag(L"RA3REVO_VERIFY", L"ra3revo_verify.flag")) {
         g_verifyEnabled = true;
     }
-    if (GetEnvironmentVariableW(L"RA3REVO_XRAY", envBuf, 16) > 0 && envBuf[0] == L'1') {
+    if (hasFlag(L"RA3REVO_XRAY", L"ra3revo_xray.flag")) {
         g_xrayEnabled = true;
     }
-    if (GetEnvironmentVariableW(L"RA3REVO_STRESS_TOGGLE", envBuf, 16) > 0 && envBuf[0] == L'1') {
+    if (hasFlag(L"RA3REVO_STRESS_TOGGLE", L"ra3revo_stress_toggle.flag")) {
         g_stressToggle = true;
     }
 

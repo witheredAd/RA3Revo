@@ -23,6 +23,8 @@ param(
     [int]$LoadTimeoutSec = 90,
     [string]$GameExe = "",
     [string]$SkuDef = "",
+    [switch]$Corona,
+    [string]$CoronaDir = "",
     [switch]$NoF7
 )
 
@@ -60,29 +62,69 @@ if (-not (Test-Path -LiteralPath $SaveFile)) { throw "SaveFile not found: $SaveF
 if (-not (Test-Path -LiteralPath $GameExe))  { throw "GameExe not found: $GameExe" }
 if (-not (Test-Path -LiteralPath $InjectorExe)) { throw "Missing $InjectorExe. Run .\engine\build.ps1 first." }
 
-$existing = Get-Process -Name "ra3_1.12" -ErrorAction SilentlyContinue
-if ($existing) { throw "ra3_1.12.game is already running (PID=$($existing.Id -join ',')). Close it first." }
+$existing = @(Get-Process | Where-Object { $_.ProcessName -like "ra3_1.12*" })
+if ($existing.Count -gt 0) { throw "ra3_1.12.game is already running (PID=$($existing.Id -join ',')). Close it first." }
 
 if (Test-Path -LiteralPath $LiveLog) { Remove-Item -LiteralPath $LiveLog -Force -ErrorAction SilentlyContinue }
 if (Test-Path -LiteralPath $LiveCsv) { Remove-Item -LiteralPath $LiveCsv -Force -ErrorAction SilentlyContinue }
 
 $saveAbs = (Resolve-Path -LiteralPath $SaveFile).Path
-$psi = New-Object System.Diagnostics.ProcessStartInfo
-$psi.FileName = $GameExe
-$psi.Arguments = "-win -xres 800 -yres 600 -config `"$SkuDef`" -file `"$saveAbs`""
-$psi.WorkingDirectory = (Split-Path -Parent $SkuDef)
-$psi.UseShellExecute = $false
-$psi.EnvironmentVariables["RA3REVO_VERIFY"] = "1"
-if ($NoF7) { $psi.EnvironmentVariables["RA3REVO_NO_F7"] = "1" }
-
 Write-Host "================ RA3Revo Live Shadow Determinism Self-Test ================" -ForegroundColor Cyan
+Write-Host "  Mode     : $(if ($Corona) { 'CoronaLauncher --launch' } else { 'Vanilla RA3 1.12' })"
 Write-Host "  Seed     : $saveAbs"
 Write-Host "  Duration : ${DurationSec}s (shadow-checking EVERY skip vs vanilla functions!)"
 
-$proc = [System.Diagnostics.Process]::Start($psi)
+$proc = $null
+$launcherProc = $null
+$coronaCfgPath = $null
+$coronaCfgOrigBytes = $null
+$createdFlags = New-Object System.Collections.Generic.List[string]
 try {
-    Start-Sleep -Milliseconds 2500
-    if ($proc.HasExited) { throw "ra3_1.12.game exited prematurely (code $($proc.ExitCode))" }
+    if ($Corona) {
+        if (-not $CoronaDir) { $CoronaDir = Join-Path $env:APPDATA "CoronaLauncher" }
+        $coronaExe = Join-Path $CoronaDir "CoronaLauncher.exe"
+        $coronaCfgPath = Join-Path $CoronaDir "CoronaData\Config.json"
+        if (-not (Test-Path -LiteralPath $coronaExe)) { throw "CoronaLauncher.exe not found: $coronaExe" }
+        if (-not (Test-Path -LiteralPath $coronaCfgPath)) { throw "Corona Config.json not found: $coronaCfgPath" }
+
+        $vf = Join-Path $EngineDir "ra3revo_verify.flag"
+        Set-Content -LiteralPath $vf -Value "1" -Encoding ASCII
+        $createdFlags.Add($vf)
+        if ($NoF7) {
+            $nf = Join-Path $EngineDir "ra3revo_no_f7.flag"
+            Set-Content -LiteralPath $nf -Value "1" -Encoding ASCII
+            $createdFlags.Add($nf)
+        }
+
+        $coronaCfgOrigBytes = [System.IO.File]::ReadAllBytes($coronaCfgPath)
+        $cfgObj = ([System.Text.Encoding]::UTF8.GetString($coronaCfgOrigBytes)) | ConvertFrom-Json
+        $cfgObj.GameParameter = "-win -xres 800 -yres 600 -file `"$saveAbs`""
+        $cfgObj.UpdateAtLaunch = $false
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllText($coronaCfgPath, ($cfgObj | ConvertTo-Json -Depth 10), $utf8NoBom)
+
+        $launcherProc = Start-Process -FilePath $coronaExe -ArgumentList "--launch" -WorkingDirectory $CoronaDir -PassThru
+        $spawnStart = Get-Date
+        while (((Get-Date) - $spawnStart).TotalSeconds -lt $LoadTimeoutSec) {
+            $found = @(Get-Process | Where-Object { $_.ProcessName -like "ra3_1.12*" })
+            if ($found.Count -gt 0) { $proc = $found[0]; break }
+            Start-Sleep -Milliseconds 400
+        }
+        if ($null -eq $proc) { throw "Timed out waiting for CoronaLauncher --launch to spawn ra3_1.12.game." }
+        Start-Sleep -Milliseconds 3000
+    } else {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $GameExe
+        $psi.Arguments = "-win -xres 800 -yres 600 -config `"$SkuDef`" -file `"$saveAbs`""
+        $psi.WorkingDirectory = (Split-Path -Parent $SkuDef)
+        $psi.UseShellExecute = $false
+        $psi.EnvironmentVariables["RA3REVO_VERIFY"] = "1"
+        if ($NoF7) { $psi.EnvironmentVariables["RA3REVO_NO_F7"] = "1" }
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        Start-Sleep -Milliseconds 2500
+    }
+
+    if ($proc.HasExited) { throw "ra3_1.12.game exited prematurely" }
     & $InjectorExe --no-tail
     if ($LASTEXITCODE -ne 0) { throw "Injector failed (exit=$LASTEXITCODE)" }
 
@@ -109,8 +151,17 @@ try {
     }
 }
 finally {
+    if ($null -ne $coronaCfgOrigBytes -and $null -ne $coronaCfgPath) {
+        try { [System.IO.File]::WriteAllBytes($coronaCfgPath, $coronaCfgOrigBytes) } catch {}
+    }
+    foreach ($f in $createdFlags) {
+        Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+    }
     if ($null -ne $proc -and (-not $proc.HasExited)) {
         try { $proc.Kill(); $proc.WaitForExit(5000) | Out-Null } catch {}
+    }
+    if ($null -ne $launcherProc -and (-not $launcherProc.HasExited)) {
+        try { $launcherProc.Kill(); $launcherProc.WaitForExit(3000) | Out-Null } catch {}
     }
 }
 

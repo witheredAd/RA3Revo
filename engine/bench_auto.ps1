@@ -36,6 +36,11 @@
 param(
     [string]$SaveFile = "",
     [switch]$AttachOnly,
+    [switch]$Corona,
+    [string]$CoronaDir = "",
+    [switch]$NoMT,
+    [switch]$NoF7,
+    [switch]$XRay,
     [string]$ReportOnly = "",
     [string]$CompareWith = "",
     [string]$Label = "run",
@@ -383,15 +388,77 @@ if (-not (Test-Path -LiteralPath $BenchDir)) {
 }
 
 $launchedProc = $null
+$launcherProc = $null
+$coronaCfgPath = $null
+$coronaCfgOrigBytes = $null
+$createdFlags = New-Object System.Collections.Generic.List[string]
 try {
+    if ($NoMT) { $f = Join-Path $EngineDir "ra3revo_no_mt.flag"; Set-Content -LiteralPath $f -Value "1" -Encoding ASCII; $createdFlags.Add($f) }
+    if ($NoF7) { $f = Join-Path $EngineDir "ra3revo_no_f7.flag"; Set-Content -LiteralPath $f -Value "1" -Encoding ASCII; $createdFlags.Add($f) }
+    if ($XRay) { $f = Join-Path $EngineDir "ra3revo_xray.flag"; Set-Content -LiteralPath $f -Value "1" -Encoding ASCII; $createdFlags.Add($f) }
+
     if ($AttachOnly) {
         Write-Host "[Mode B] Waiting for ra3_1.12.game (launch via CoronaLauncher or vanilla)..." -ForegroundColor Yellow
         & $InjectorExe --wait --no-tail
         if ($LASTEXITCODE -ne 0) { throw "ra3revo_inject.exe failed (exit=$LASTEXITCODE)" }
     }
+    elseif ($Corona) {
+        if (-not $CoronaDir) { $CoronaDir = Join-Path $env:APPDATA "CoronaLauncher" }
+        $coronaExe = Join-Path $CoronaDir "CoronaLauncher.exe"
+        $coronaCfgPath = Join-Path $CoronaDir "CoronaData\Config.json"
+        if (-not (Test-Path -LiteralPath $coronaExe)) { throw "CoronaLauncher.exe not found: $coronaExe" }
+        if (-not (Test-Path -LiteralPath $coronaCfgPath)) { throw "Corona Config.json not found: $coronaCfgPath" }
+
+        $existing = @(Get-Process | Where-Object { $_.ProcessName -like "ra3_1.12*" })
+        if ($existing.Count -gt 0) {
+            throw "ra3_1.12.game is already running (PID=$($existing.Id -join ',')). Close it or use -AttachOnly."
+        }
+        if (Test-Path -LiteralPath $LiveCsv) { Remove-Item -LiteralPath $LiveCsv -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $LiveLog) { Remove-Item -LiteralPath $LiveLog -Force -ErrorAction SilentlyContinue }
+
+        # Backup Config.json verbatim and inject temporary -win/-file GameParameter
+        $coronaCfgOrigBytes = [System.IO.File]::ReadAllBytes($coronaCfgPath)
+        $cfgText = [System.Text.Encoding]::UTF8.GetString($coronaCfgOrigBytes)
+        $cfgObj = $cfgText | ConvertFrom-Json
+        $gp = "-win -xres $Width -yres $Height"
+        if (-not [string]::IsNullOrWhiteSpace($SaveFile)) {
+            if (-not (Test-Path -LiteralPath $SaveFile)) { throw "SaveFile not found: $SaveFile" }
+            $saveAbs = (Resolve-Path -LiteralPath $SaveFile).Path
+            $gp = "$gp -file `"$saveAbs`""
+        }
+        $cfgObj.GameParameter = $gp
+        $cfgObj.UpdateAtLaunch = $false
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllText($coronaCfgPath, ($cfgObj | ConvertTo-Json -Depth 10), $utf8NoBom)
+
+        Write-Host "[Mode Corona] Launching official CoronaLauncher --launch ..." -ForegroundColor Green
+        Write-Host "              GameParameter = $gp"
+        $launcherProc = Start-Process -FilePath $coronaExe -ArgumentList "--launch" -WorkingDirectory $CoronaDir -PassThru
+
+        # Wait up to LoadTimeoutSec for CoronaLauncher to spawn ra3_1.12.game
+        $spawnStart = Get-Date
+        while (((Get-Date) - $spawnStart).TotalSeconds -lt $LoadTimeoutSec) {
+            $found = @(Get-Process | Where-Object { $_.ProcessName -like "ra3_1.12*" })
+            if ($found.Count -gt 0) {
+                $launchedProc = $found[0]
+                break
+            }
+            Start-Sleep -Milliseconds 400
+        }
+        if ($null -eq $launchedProc) {
+            throw "Timed out waiting for CoronaLauncher --launch to spawn ra3_1.12.game."
+        }
+        Start-Sleep -Milliseconds 3000
+        if ($launchedProc.HasExited) {
+            throw "ra3_1.12.game exited prematurely after CoronaLauncher launch."
+        }
+        Write-Host "[Inject] Attaching RA3RevoEngine.dll to Corona ra3_1.12.game (PID=$($launchedProc.Id))..." -ForegroundColor Green
+        & $InjectorExe --no-tail
+        if ($LASTEXITCODE -ne 0) { throw "ra3revo_inject.exe failed (exit=$LASTEXITCODE)" }
+    }
     else {
         if ([string]::IsNullOrWhiteSpace($SaveFile)) {
-            throw "Specify -SaveFile <path.RA3Skirmish> (Mode A), -AttachOnly (Mode B), or -ReportOnly <csv> (Mode C)."
+            throw "Specify -SaveFile <path.RA3Skirmish> (Mode A), -Corona (Mode Corona), -AttachOnly (Mode B), or -ReportOnly <csv> (Mode C)."
         }
         if (-not (Test-Path -LiteralPath $SaveFile)) {
             throw "SaveFile not found: $SaveFile"
@@ -399,8 +466,8 @@ try {
         if (-not (Test-Path -LiteralPath $GameExe)) {
             throw "GameExe not found: $GameExe"
         }
-        $existing = Get-Process -Name "ra3_1.12" -ErrorAction SilentlyContinue
-        if ($existing) {
+        $existing = @(Get-Process | Where-Object { $_.ProcessName -like "ra3_1.12*" })
+        if ($existing.Count -gt 0) {
             throw "ra3_1.12.game is already running (PID=$($existing.Id -join ',')). Close it or use -AttachOnly."
         }
 
@@ -481,13 +548,22 @@ try {
     }
 }
 finally {
+    if ($null -ne $coronaCfgOrigBytes -and $null -ne $coronaCfgPath) {
+        try { [System.IO.File]::WriteAllBytes($coronaCfgPath, $coronaCfgOrigBytes) } catch { }
+    }
+    foreach ($f in $createdFlags) {
+        Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+    }
     if ($null -ne $launchedProc -and (-not $KeepGameOpen) -and (-not $launchedProc.HasExited)) {
-        Write-Host "[Stop] Closing vanilla ra3_1.12.game (PID=$($launchedProc.Id))..." -ForegroundColor Yellow
+        Write-Host "[Stop] Closing ra3_1.12.game (PID=$($launchedProc.Id))..." -ForegroundColor Yellow
         try {
             $launchedProc.Kill()
             $launchedProc.WaitForExit(5000) | Out-Null
         }
         catch { }
+    }
+    if ($null -ne $launcherProc -and (-not $KeepGameOpen) -and (-not $launcherProc.HasExited)) {
+        try { $launcherProc.Kill(); $launcherProc.WaitForExit(3000) | Out-Null } catch { }
     }
 }
 
