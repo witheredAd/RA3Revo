@@ -10,12 +10,14 @@
 
 **Deterministic multi-core engine accelerator and real-time profiler for Command & Conquer: Red Alert 3 (1.12).**
 
-**RA3Revo** eliminates redundant per-tick calculations in the 2008 single-threaded SAGE engine — including O(N²) `AIGroup` rebuilds, repetitive cell-passability and build-grid scans, flag-transition checks, and duplicate AI composition walks — and offloads heavy collision narrow-phase and AI tactical targeting across **5 CPU cores** while preserving **100% bit-exact simulation determinism**.
+**RA3Revo** eliminates redundant per-tick calculations in the 2008 single-threaded SAGE engine — including O(N²) `AIGroup` rebuilds, repetitive cell-passability and build-grid scans, flag-transition checks, duplicate AI composition walks, and empty-space target polling — and offloads heavy collision narrow-phase, AI pre-evaluation, and tactical targeting across **5 CPU cores** while preserving **100% bit-exact simulation determinism**.
 
-- **Real-match dispersed late-game (`Corona Mod 3.259 + PathXF`, ~16.6k modules / ~3,000 units)**: **`+1.8% – +2.3%` whole-frame throughput** (`93.2 → 91.1 ms/tick`), **`2.65×` lower AI build-placement frame spikes** (`37.7 → 11.4 ms`), and **`1.98×` combined speedup** across the 14 targeted engine functions
-- **High-density army collision stress benchmarks (Vanilla 1.12, ~6.6k–7.5k modules / 42k–57k pairs)**: **`2.54× – 3.69×` whole-frame FPS** (`8.36 → 21.24 FPS` on `seed_origin_phase3`; `6.52 → 24.03 FPS` on `stress_seed_origin`), with **`6.3× – 10.0×` faster** collision narrow-phase and **`2.40×` faster** Skirmish AI (`TheAI::update`)
-- **100% bit-exact deterministic engine acceleration (`F8`)** — verified across **15M+** cumulative live shadow checks across Vanilla and Corona Mod with **0 mismatches**
-- **Compatible with Vanilla 1.12, Corona Mod, and RA3BattleNet** — verified zero-conflict alongside Corona Mod 3.259 and RA3BattleNet (`NativeDll.dll`, including 8-player maps & Faction Expansion)
+- **Real-match dispersed late-game (`Corona Mod 3.259 + PathXF`, ~16.6k modules / ~3,000 units)**:
+  - **Cumulative vs Vanilla (`F8=OFF → v0.1.3`)**: **`+4.2%` Avg FPS** (`23.59 → 24.57 FPS`, `84.81 → 81.40 ms/tick`), **`+46.1%` single-frame ~1% Low FPS** (`9.25 → 13.51 FPS`), and **`+82.2%` worst-frame 0.1% Low FPS** (`5.79 → 10.55 FPS`, logic spike `166.2 → 88.0 ms`, `TheAI` spike `101.1 → 35.9 ms`)
+  - **Incremental `v0.1.3` over `v0.1.2`**: **`+2.4%` additional Avg FPS** (`1.018× → 1.042×`), **`+14.6%` higher ~1% Low FPS** (`11.79 → 13.51 FPS`, `-10.6 ms` average worst-frame spike), driven by 5-core AI pre-evaluation (`AIHasObj` `2.2× → 13.2×`, `BuildGrid` `2.65× → 2.97×`, `AIMicro_Sensor` `1.20×`, `AIStrat_Cent` `19.6×`)
+- **High-density army collision stress benchmarks (Vanilla 1.12, ~6.7k–7.5k modules / 42k–57k pairs)**: **`2.50× – 3.69×` Avg FPS** (`9.08 → 22.73 FPS` on `seed_origin_phase3` with **P10 Low `7.58 → 21.61 FPS` (`2.85×`)** and **~1% Low `4.99 → 16.10 FPS` (`3.23×`)**; `6.52 → 24.03 FPS` on `stress_seed_origin`)
+- **100% bit-exact deterministic engine acceleration (`F8`)** — verified across **25M+** cumulative live shadow checks across Vanilla (`9.75M` in `v0.1.3`) and Corona Mod (`522k` in `v0.1.3`) with **0 mismatches**
+- **Compatible with Vanilla 1.12, Corona Mod, and RA3BattleNet** — verified zero-conflict alongside Corona Mod 3.259 (`RA3LuaBridge.dll`, `EnhancerCorona.dll`) and RA3BattleNet (`NativeDll.dll`, including 8-player maps & Faction Expansion)
 - **Non-invasive** — runtime loader with clean unload and built-in crash diagnostics
 
 > [!WARNING]
@@ -25,28 +27,42 @@
 
 ## Performance at a Glance
 
-| Scenario | Workload Profile | Baseline (`F8=OFF`) | With RA3Revo (`F8=ON`) | Measured Result |
+| Scenario | Workload Profile | Avg FPS (`OFF → ON`) | ~1% Low / 0.1% Low FPS (`OFF → ON`) | Peak Logic Spike (`OFF → ON`) |
 |---|---|---:|---:|---:|
-| **Corona Mod 3.259 + PathXF** (`corona_pathxf_seed2`) | Real dispersed 8P late-game · ~16.6k modules · ~950 pairs | `21.52 FPS` (`93.17 ms/tick`) | **`21.90 FPS`** (`91.07 ms/tick`) | **`+2.3%` tick speed** · **Build spike `37.7 → 11.4 ms` (`2.65×`)** |
-| **Chokepoint Army Stress** (`seed_origin_phase3`) | High-density collision benchmark · ~6.7k modules · ~57k pairs | `8.36 FPS` | **`21.24 FPS`** | **`2.54×`** |
-| **Heavy Spawn Army Stress** (`stress_seed_origin`) | High-density collision benchmark · ~7.5k modules · ~42k pairs | `6.52 FPS` | **`24.03 FPS`** | **`3.69×`** |
-| **Light-Load AI Guard** (`m2_aibuild_seed`) | 6-AI base building at 30 FPS cap · ~2.6k modules | `30.26 FPS` | **`30.29 FPS`** | **`1.00×` (zero light-load overhead)** |
+| **Corona Mod 3.259 + PathXF** (`corona_pathxf_seed2`) | Real dispersed 8P late-game · ~16.6k modules · ~950 pairs | `23.59 → 24.57` (**`+4.2%`**) | **`9.25 → 13.51`** (**`+46.1%`**)<br>`5.79 → 10.55` (**`+82.2%`**) | `166.2 → 88.0 ms` (`-47%`)<br>`TheAI`: `101.1 → 35.9 ms` (`2.82×`) |
+| **Chokepoint Army Stress** (`seed_origin_phase3`) | High-density collision benchmark · ~6.7k modules · ~57k pairs | `9.08 → 22.73` (**`2.50×`**) | **`4.99 → 16.10`** (**`3.23×`**)<br>2s P10: `7.58 → 21.61` (**`2.85×`**) | `303.2 → 168.1 ms`<br>2s avg peak: `204.2 → 81.8 ms` |
+| **Heavy Spawn Army Stress** (`stress_seed_origin`) | High-density collision benchmark · ~7.5k modules · ~42k pairs | `6.52 → 24.03` (**`3.69×`**) | 2s P10: `5.67 → 22.30` (**`3.93×`**) | — |
+| **Light-Load AI Guard** (`m2_aibuild_seed`) | 6-AI base building at 30 FPS cap · ~2.6k modules | `30.04 → 30.04` (**`1.00×`**) | `30.18 → 30.0+` (**`1.00×`**) | Zero light-load regression |
+
+### Incremental Contribution by Release (Per-Function Normalized Breakdown)
+
+Normalized to the `v0.1.3` baselines using measured per-function speedups (`OFF → v0.1.0 → v0.1.1 → v0.1.2 → v0.1.3`), so each release's incremental contribution is separated from prior versions:
+
+| Release | New / Upgraded Engine Layers | Corona Late-Game (`corona_pathxf_seed2`, `84.8 ms/tick` base) | `M1` Pileup Stress (`seed_origin_phase3`, `220.3 ms/tick` base) |
+|---|---|---|---|
+| **`v0.1.0`** | 5-core Collision Stage 1/3 + `Squad70CAC0` + `Path_69C160/690680` + `Team::update` | `+0.40 ms/tick` (**8%** of tracked savings) | **`+118.5 ms/tick`** (**~90%** of total savings; main pileup breakthrough) |
+| **`v0.1.1`** | 5-core `AIStrat_Target` + lock-free `AIBld_Score` composition cache | `+0.54 ms/tick` (**11%** of tracked savings) | `+5.43 ms/tick` (**~4.1%**) |
+| **`v0.1.2`** | `BuildGrid` static mask + `FlagDiff` + `LocomPick` + `NuggetEvt` + `HasObj`/`PwrAdv` v1 | **`+3.57 ms/tick`** (**72%** of tracked savings; ~1% Low `9.21 → 11.79 FPS`) | `+0.32 ms/tick` (**~0.2%**) |
+| **`v0.1.3`** | **5-core `TheAI` pre-pass + `BuildGrid` `Cb_C5F100` early-stop + `AIStrat_Cent` + `AIHasObj` v2 + implicit QuadTree `TgtFind`/`TgtSupp`/`AIMicro_Sensor`** | **`+0.45 ms/tick`** tracked (**9%**) + **`-10.6 ms` worst-frame spike reduction** (`~1% Low` `11.79 → 13.51 FPS`, **`+14.6%` over `v0.1.2`**; Avg FPS `+2.4%` over `v0.1.2`) | **`+1.31 ms/tick`** net (`TgtFind` `+1.25 ms`, `AI` pre-pass `+0.39 ms` minus `0.33 ms` pool wall; `21.24 → 22.73 FPS`) |
 
 ### Per-Function Optimization Speedup
 
-| Target Subsystem / Function | Optimization | Measured Impact | Speedup |
-|---|---|---|---:|
-| `CollisionManager` Stage 3 (`0x009980E0` / `0x007B78D0` / `0x007A34E0`) | 5-core narrow-phase + per-unit `ObjCollMeta` pre-pass + dead-module/crush/AI pre-filter + exact-order commit | `147.0 → 23.3 ms/tick` (`M1` stress)<br>`1.86 → 1.32 ms/tick` (Corona dispersed) | **`6.3× – 10.0×`** (stress)<br>**`1.41×`** (dispersed) |
-| `CollisionManager` Stage 1 Reset (`0x00998010`) | 5-core disjoint bucket reset + exact-order dead-node unlink | `3.66 → 0.79 ms/tick` (`M1` stress) | **`4.6× – 5.4×`** |
-| `BuildGrid` placement scan (`0x004E7950`) | Cached static terrain/cliff passability mask + fast byte-mask rejection + same-tick memo | `11.91 → 4.49 ms/call` (`37.7 → 11.4 ms` max spike on Corona) | **`2.42× – 2.65×`** |
-| `FlagDiff` state-event check (`0x006EF5A0`) | SSE2 88-byte direct flag compare + per-template Lua flag-event listener cache | `0.47 → 0.11 µs/call` (Corona, ~2,920 calls/tick) | **`4.3× – 6.0×`** |
-| `Locomotor` surface pick (`0x0073ABC0`) | Exact mathematical single-locomotor no-op short-circuit | `0.11 → 0.05 µs/call` (~83%–87% hit rate) | **`2.2× – 2.6×`** |
-| `LuaEventNugget` range filter (`0x00726740`) | Inline `LuaListenerFilter` inside QuadTree query before vector push & distance sort | Rejects **82%–86%** of non-listening candidate objects upfront | **`82%–86%` filtered** |
-| `SquadGroup` rebuild (`0x0070CAC0`) | Per-tick `Team` `AIGroup` reuse with exact `m_nextGroupID` parity | `3.78 → 0.17 µs/call` on active squad movement | **`22× – 52×`** |
-| `isGoalCellPassable` (`0x0069D240`) | Early-exit + per-unit dedup (`0x690680`) + `0x69C160` short-circuit | `Path_690680`: `4.15 → 0.48 µs` (`8.6×`–`27×`) | **`2.7× – 13×`** |
-| `AIStrategyMgr` targeting (`0x008C8E60` / `0x0089BF30`) | Per-tick shared `ZoneCandCache` + distance-first pruning + 5-core squad target search | `95.4 → 23.2 µs/call` (`M1` stress) | **`4.1× – 10.4×`** |
-| `AIBuildMgr` heuristics (`0x008939C0` / `0x0089B9F0` / `0x0089AE70`) | Shared lock-free enemy composition cache + O(1) `AIHasObj` / `AIPwrAdv` lookups | `124.7 → 62.4 µs` (`Score`), `51.4 → 23.4 µs` (`HasObj`), `44.6 → 20.0 µs` (`PwrAdv`) | **`2.0× – 2.3×`** |
-| `Team::update` (`0x00842D90`) | 2×128-bit SSE2 zero-condition fast-skip | `0.21 → 0.04 µs/call` (`99%+` fast-skipped) | **`4.0× – 5.2×`** |
+| Target Subsystem / Function | Release | Optimization | Measured Impact | Speedup |
+|---|:-:|---|---|---:|
+| `CollisionManager` Stage 3 (`0x009980E0` / `0x007B78D0` / `0x007A34E0`) | `0.1.0` | 5-core narrow-phase + `ObjCollMeta` pre-pass + dead-module/crush/AI pre-filter + exact-order commit | `127.9 → 21.1 ms/tick` (`M1`)<br>`1.51 → 1.17 ms/tick` (Corona) | **`6.05× – 10.0×`** (`M1`)<br>**`1.29×`** (Corona) |
+| `CollisionManager` Stage 1 Reset (`0x00998010`) | `0.1.0` | 5-core disjoint bucket reset + exact-order dead-node unlink | `3.37 → 0.80 ms/tick` (`M1`) | **`4.24× – 5.4×`** |
+| `SquadGroup` rebuild (`0x0070CAC0`) | `0.1.0` | Per-tick `Team` `AIGroup` reuse with exact `m_nextGroupID` parity | `4.72 → 0.17 µs/call` (`M1`) | **`27.8× – 52×`** |
+| `isGoalCellPassable` (`0x0069D240`) | `0.1.0` | Early-exit + per-unit dedup (`0x690680`) + `0x69C160` short-circuit | `Path_690680`: `3.79 → 0.42 µs` (`9.0×` call / `40.7×` tick) | **`2.7× – 40.7×`** |
+| `Team::update` (`0x00842D90`) | `0.1.0` | 2×128-bit SSE2 zero-condition fast-skip | `0.21 → 0.04 µs/call` (`99%+` fast-skipped) | **`4.0× – 5.25×`** |
+| `AIStrategyMgr` targeting (`0x008C8E60` / `0x0089BF30`) | `0.1.1` | Per-tick shared `ZoneCandCache` + distance-first pruning + 5-core squad target search | `92.5 → 22.3 µs/call` (`M1`) | **`4.16× – 10.4×`** |
+| `BuildGrid` placement scan (`0x004E7950`) | `0.1.2 → 0.1.3` | Static terrain/cliff passability cache + same-tick memo + **`Cb_C5F100` early-stop (`0.1.3`)** | `13.39 → 4.51 ms/call` (`43.35 → 11.61 ms` max on Corona) | **`2.97×`** (`+12%` vs `0.1.2`) |
+| `FlagDiff` state-event check (`0x006EF5A0`) | `0.1.2` | SSE2 88-byte direct flag compare + per-template Lua flag-event listener cache | `0.42 → 0.09 µs/call` (Corona, ~2,920 calls/tick) | **`4.67×`** |
+| `Locomotor` surface pick (`0x0073ABC0`) | `0.1.2` | Exact mathematical single-locomotor no-op short-circuit | `0.09 → 0.04 µs/call` (~83%–87% hit rate) | **`2.25× – 2.33×`** |
+| `LuaEventNugget` range filter (`0x00726740`) | `0.1.2` | Inline `LuaListenerFilter` inside QuadTree query before vector push & distance sort | Rejects **82%–87%** of non-listening candidates upfront | **`82%–87%` filtered** |
+| `AIBuildMgr` heuristics (`0x008939C0` / `0x0089B9F0` / `0x0089AE70`) | `0.1.1 → 0.1.3` | **5-core `TheAI` pre-pass + value-keyed `0x0F` memo (`0.1.3`)** shared across all AI players | `HasObj`: `47.1 → 3.56 µs` (Corona), `39.9 → 1.29 µs` (`M1`)<br>`Score`: **`2.07×–3.14×`** · `PwrAdv`: **`2.77×–2.85×`** | **`13.2× – 30.9×`** (`HasObj`)<br>**`2.1× – 3.1×`** (`Score`/`Pwr`) |
+| `AIStrat_Cent` army centroid (`0x0089D590`) | **`0.1.3`** | Lock-free army centroid from 5-core `PlayerCompSnap` with exact x87 `fdivrp` parity | `13.12 → 0.67 µs` (Corona) · `26.75 → 0.74 µs` (`M1`) | **`19.6× – 36.2×`** |
+| `TgtFind` / `TgtSupp` broadphase (`0x00836A80` / `0x00835770` / `0x00835930`) | **`0.1.3`** | Implicit per-player QuadTree empty-space check + intra-module Triangle-Inequality disk cache + inline HP check | `2.15 → 1.32 µs` (`M2`), `2.57 → 1.82 µs` (`M1`), `4.04 → 3.92 µs` (Corona) | **`1.03× – 1.63×`** |
+| `AIMicro_Sensor` squad radar (`0x008C6780`) | **`0.1.3`** | 3-regime adaptive: squad bounding-disk skip / zero-alloc direct gather / 5-core parallel gather | `42.02 → 34.96 µs` (Corona) · `23.65 → 23.22 µs` (`M1`) | **`1.02× – 1.20×`** |
 
 > Full multi-map scorecards, symmetric sandwich logs, and reproduction scripts (`engine/eval_suite.ps1`) are in **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**.
 

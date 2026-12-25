@@ -143,13 +143,15 @@ jobs:
 
             《命令与征服：红色警戒 3》（1.12）确定性多核引擎加速器与实时性能分析器，全面兼容 **原版 1.12**、**日冕 Mod** 与 **RA3 战网**（已实测兼容战网 8 人图与阵营拓展）。
 
-            ### 核心特性与本次更新（v0.1.2）
-            - **实测表现（分场景客观基准）**：
-              - **常规后期大规模分散对局**（日冕 3.259 + PathXF，~16.6k 模块 / ~3,000 单位）：对称交错实测整帧吞吐提升 **`+1.8% – +2.3%`**（`93.2 → 91.1 ms/逻辑帧`），AI 建造选址单帧最大卡顿从 **`37.7 ms` 降至 `11.4 ms`（`2.65×`）**，所覆盖的 14 个目标函数综合提速 **`1.98×`**
-              - **高密度兵团挤压专项压测**（原版 1.12，~6.7k–7.5k 模块 / 42k–57k 碰撞对）：整帧帧率提升 **`2.54× – 3.69×`**（`8.36 → 21.24 FPS` / `6.52 → 24.03 FPS`），5 核窄相碰撞提速 **`6.3× – 10.0×`**，战略/建造 AI 提速 **`2.40×`**
-            - **新增多项位级确定性优化**：`BuildGrid_4E7950` 建造网格扫描（**`2.42× – 2.65×`**）、`FlagDiff_6EF5A0` 状态标志 SSE2 比对与监听缓存（**`4.3× – 6.0×`**）、`LocomPick_73ABC0` 单运动器短路（**`2.2× – 2.6×`**）、`NuggetEvt_726740` 四叉树内联监听过滤（滤除 **82%–86%** 无关对象）、`AIHasObj` / `AIPwrAdv` 快查（**`2.2×`**）
-            - **RA3 战网与日冕 3.259 兼容性加固**：消除与战网 `NativeDll.dll` 的探针撞址冲突，实测原版 + 日冕累计 **1,500 万+ 次** 实时影子对比 **`0` 分歧**
-            - **新增多地图逐函数评测套件**：提供 `engine/eval_suite.ps1` 与局内对称交错 Auto-ABV 测速状态机
+            ### 核心特性与本次更新（v0.1.3）
+            - **本轮 `v0.1.3` 相对 `v0.1.2` 的独立增量贡献（按函数加速比拆解）**：
+              - **日冕 3.259 + PathXF 后期局**（~16.6k 模块 / ~3,000 单位）：在 `v0.1.2` 基础上平均帧再提 **`+2.4%`**（`1.018× → 1.042×`），单帧卡顿 **~1% Low 帧再提 `+14.6%`**（`11.79 → 13.51 FPS`，2 秒窗口最差逻辑尖峰再削 `-10.6 ms`，`TheAI` 最大单帧尖峰压至 `35.9 ms`）
+              - **新增与升级优化层**：5 核 `TheAI::update` 只读预评估（`AIHasObj` 较 `v0.1.2` 再提 **`6.0×`** 达 **`13.2×–30.9×`**、`AIPwrAdv` **`2.8×`**、`AIBld_Score` **`2.1×–3.1×`**）、`BuildGrid` `Cb_C5F100` 早停（`2.65× → 2.97×`）、无锁军团质心 `AIStrat_Cent_89D590`（**`19.6×–36.2×`**）、基于 SAGE 隐式每玩家四叉树的零分配索敌粗筛 `TgtFind` / `TgtSupp`（**`1.03×–1.63×`**）与三档自适应编队雷达 `AIMicro_Sensor_8C6780`（**`1.02×–1.20×`**）
+            - **累计全量实测表现（`F8=OFF → v0.1.3`，平均帧与 Low 帧）**：
+              - **常规后期分散对局（日冕 3.259 + PathXF）**：平均帧 **`23.59 → 24.57 FPS`（`+4.2%`）**，单帧 **~1% Low `9.25 → 13.51 FPS`（`+46.1%`）**，最差 **0.1% Low `5.79 → 10.55 FPS`（`+82.2%`）**（其中 `v0.1.0`/`v0.1.1`/`v0.1.2`/`v0.1.3` 分别占追踪总节余 `8% / 11% / 72% / 9% + 尖峰削减`）
+              - **高密度兵团挤压专项压测（原版 1.12）**：平均帧 **`9.08 → 22.73 FPS`（`2.50×`）**（`stress_seed_origin` `3.69×`），**2s P10 Low `7.58 → 21.61 FPS`（`2.85×`）**，单帧 **~1% Low `4.99 → 16.10 FPS`（`3.23×`）**（`v0.1.0` 贡献 `~90%`，`v0.1.3` 相对 `v0.1.2` 再省 `+1.31 ms/帧`）
+              - **轻负载回归哨兵（`M2_LightAI`）**：`30.04 → 30.04 FPS`（`1.00×`），自适应多核阈值保证轻场景零退化
+            - **100% 位级确定性与零冲突审计**：本轮新增原版（975 万次）+ 日冕（52 万次）累计 **1,027 万次**实时影子比对 **`0` 误差**（全系列累计 **2,500 万+ 次 `0` 误差**），完成 `RA3LuaBridge.dll` / `EnhancerCorona.dll` / `NativeDll.dll` 零冲突审计
 
             ### 使用方法
             1. 下载并解压 **`RA3Revo-${{ steps.pkg.outputs.tag }}-win-x86.zip`**。
@@ -164,13 +166,15 @@ jobs:
 
             Deterministic multi-core engine accelerator and real-time profiler for **Command & Conquer: Red Alert 3 (1.12)** — compatible with **Vanilla 1.12**, **Corona Mod**, and **RA3BattleNet** (including 8-player maps and Faction Expansion).
 
-            ### Highlights & What's New in v0.1.2
-            - **Measured Performance Across Workloads**:
-              - **Dispersed Late-Game Matches** (Corona Mod 3.259 + PathXF, ~16.6k modules / ~3,000 units): **`+1.8% – +2.3%` whole-frame throughput** (`93.2 → 91.1 ms/tick`), **`2.65×` lower AI build-placement frame spikes** (`37.7 → 11.4 ms`), and **`1.98×` combined speedup** across the 14 targeted engine functions
-              - **High-Density Army Collision Stress Benchmarks** (Vanilla 1.12, ~6.7k–7.5k modules / 42k–57k pairs): **`2.54× – 3.69×` whole-frame FPS** (`8.36 → 21.24 FPS` / `6.52 → 24.03 FPS`), **`6.3× – 10.0×` faster** 5-core collision narrow-phase, and **`2.40×` faster** `TheAI::update`
-            - **New Bit-Exact Engine Optimizations**: `BuildGrid_4E7950` placement scan (**`2.42× – 2.65×`**), `FlagDiff_6EF5A0` SSE2 flag compare & listener cache (**`4.3× – 6.0×`**), `LocomPick_73ABC0` single-locomotor short-circuit (**`2.2× – 2.6×`**), `NuggetEvt_726740` inline QuadTree listener filter (**82%–86%** rejected upfront), and `AIHasObj` / `AIPwrAdv` (**`2.2×`**)
-            - **RA3BattleNet & Corona Mod 3.259 Hardening**: Resolved `NativeDll.dll` diagnostic hook collision and verified **0 mismatches** across **15M+** cumulative live shadow checks
-            - **Multi-Map Per-Function Evaluation Suite**: Added `engine/eval_suite.ps1` and symmetric interleaved Auto-ABV benchmarking
+            ### Highlights & What's New in v0.1.3
+            - **Incremental `v0.1.3` Contribution Over `v0.1.2` (Isolated Per-Release Attribution)**:
+              - **Dispersed Late-Game (`Corona Mod 3.259 + PathXF`, ~16.6k modules / ~3,000 units)**: **`+2.4%` additional Avg FPS** over `v0.1.2` (`1.018× → 1.042×`), **`+14.6%` higher single-frame ~1% Low FPS** (`11.79 → 13.51 FPS`, `-10.6 ms` lower average 2s worst-frame spikes, `TheAI` max spike down to `35.9 ms`)
+              - **New & Upgraded Deterministic Layers**: 5-core `TheAI::update` read-only pre-evaluation (`AIHasObj` **`6.0×`** faster than `v0.1.2` at **`13.2×–30.9×`**, `AIPwrAdv` **`2.8×`**, `AIBld_Score` **`2.1×–3.1×`**), `BuildGrid` `Cb_C5F100` early-stop (`2.65× → 2.97×`), lock-free `AIStrat_Cent_89D590` centroid (**`19.6×–36.2×`**), zero-alloc implicit per-player QuadTree broadphase for `TgtFind`/`TgtSupp` (**`1.03×–1.63×`**), and 3-regime zero-alloc `AIMicro_Sensor_8C6780` (**`1.02×–1.20×`**)
+            - **Cumulative Measured Performance (`F8=OFF → v0.1.3`, Avg & Low FPS)**:
+              - **Corona Mod 3.259 + PathXF Late-Game**: Avg **`23.59 → 24.57 FPS` (`+4.2%`)**, **~1% Low `9.25 → 13.51 FPS` (`+46.1%`)**, **0.1% Low `5.79 → 10.55 FPS` (`+82.2%`)** (per-release tracked share: `v0.1.0` `8%` / `v0.1.1` `11%` / `v0.1.2` `72%` / `v0.1.3` `9%` + spike reduction)
+              - **High-Density Army Collision Stress (Vanilla 1.12)**: Avg **`9.08 → 22.73 FPS` (`2.50×`)** (`stress_seed_origin` `3.69×`), **2s P10 Low `7.58 → 21.61 FPS` (`2.85×`)**, **~1% Low `4.99 → 16.10 FPS` (`3.23×`)** (`v0.1.0` accounts for `~90%`; `v0.1.3` adds `+1.31 ms/tick` net over `v0.1.2`)
+              - **Light-Load AI Guard (`M2_LightAI`)**: `30.04 → 30.04 FPS` (`1.00×`, zero light-load overhead via adaptive MT threshold)
+            - **100% Bit-Exact Determinism & Zero-Conflict Audit**: **10.27M** new live shadow checks in `v0.1.3` (`9.75M` Vanilla + `522k` Corona, **25M+** cumulative) with **0 mismatches**, audited zero-conflict against `RA3LuaBridge.dll`, `EnhancerCorona.dll`, and RA3BattleNet `NativeDll.dll`
 
             ### Usage
             1. Download and extract **`RA3Revo-${{ steps.pkg.outputs.tag }}-win-x86.zip`**.

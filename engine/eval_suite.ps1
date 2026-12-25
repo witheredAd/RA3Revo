@@ -373,7 +373,11 @@ foreach ($sc in $selected) {
         "BuildGrid_4E7950",
         "FlagDiff_6EF5A0",
         "LocomPick_73ABC0",
-        "NuggetEvt_726740"
+        "NuggetEvt_726740",
+        "TgtFind_836A80",
+        "TgtSupp_835770",
+        "AIMicro_Sensor_8C6780",
+        "AIStrat_Cent_89D590"
     )
 
     $targetMap = @{}

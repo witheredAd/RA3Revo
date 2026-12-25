@@ -4,34 +4,51 @@ All benchmarks below were run in the **same session** with the game window in th
 
 ---
 
-## 1. Multi-Scenario Real-Combat & Stress Benchmarks (`v0.1.2`)
+## 1. Multi-Scenario Real-Combat & Stress Benchmarks (`v0.1.3` vs `v0.1.2` vs Vanilla)
 
 ### Benchmark A: Corona Mod 3.259 + PathXF Symmetric 5-Slice Sandwich (`corona_pathxf_seed2.RA3Skirmish`)
 - **Workload**: Real 8-player dispersed late-game save (~16,600 `UpdateModule`s, ~3,000 units, ~950 collision pairs, zero `RA3REVO_XRAY` overhead).
-- **Method**: Time-centroid-matched 5-slice symmetric interleaving (`OFF_1 → ON_1 → OFF_2 → ON_2 → OFF_3`, 8s each, centroid `t = 20.0s` for both `OFF` and `ON` to cancel battle-escalation drift) followed by live `VERIFY` (`455,943` checks, `0` mismatches; cumulative Corona verification `1,749,672`+ checks, `0` mismatches).
+- **Method**: Time-centroid-matched 5-slice symmetric interleaving (`OFF_1 → ON_1 → OFF_2 → ON_2 → OFF_3`, 8s each, centroid `t = 20.0s` for both `OFF` and `ON` to cancel battle-escalation drift) followed by live `VERIFY` (`522,708` checks in `v0.1.3`, `0` mismatches).
 
-| Slice / Summary | Frame Range | Avg RenderFPS | Avg SimHz | Logic Tick Cost |
+| Slice / Summary (`v0.1.3`) | Frame Range | Avg RenderFPS | Avg SimHz | Logic Tick Cost |
 |---|---:|---:|---:|---:|
-| `OFF_1` (`F8=OFF`) | `4415..4506` | `22.66 FPS` | `11.33 Hz` | `88.28 ms/tick` |
-| `ON_1` (`F8=ON`) | `4506..4594` | `21.82 FPS` | `10.97 Hz` | `91.14 ms/tick` |
-| `OFF_2` (`F8=OFF`) | `4594..4678` | `20.91 FPS` | `10.46 Hz` | `95.64 ms/tick` |
-| `ON_2` (`F8=ON`) | `4678..4766` | `21.98 FPS` | `10.99 Hz` | `90.99 ms/tick` |
-| `OFF_3` (`F8=OFF`) | `4766..4852` | `21.60 FPS` | `10.74 Hz` | `93.13 ms/tick` |
-| **Centroid-Matched Result** | **`OFF` vs `ON`** | **`21.52 → 21.90 FPS` (`+1.76%`)** | **`10.75 → 10.98 Hz`** | **`93.17 → 91.07 ms` (`+2.31%`)** |
+| `OFF_1` (`F8=OFF`) | `4418..4514` | `24.05 FPS` | `11.96 Hz` | `83.58 ms/tick` |
+| `ON_1` (`F8=ON`) | `4514..4611` | `24.25 FPS` | `12.12 Hz` | `82.47 ms/tick` |
+| `OFF_2` (`F8=OFF`) | `4611..4704` | `23.12 FPS` | `11.56 Hz` | `86.49 ms/tick` |
+| `ON_2` (`F8=ON`) | `4704..4804` | `24.90 FPS` | `12.45 Hz` | `80.33 ms/tick` |
+| `OFF_3` (`F8=OFF`) | `4804..4901` | `24.07 FPS` | `12.10 Hz` | `82.67 ms/tick` |
+| **Centroid-Matched Result (`v0.1.3`)** | **`OFF` vs `ON`** | **`23.59 → 24.57 FPS` (`+4.16%`)** | **`11.86 → 12.29 Hz`** | **`84.81 → 81.40 ms` (`+4.18%`)** |
 
-**Per-Function Scorecard on `corona_pathxf_seed2` (14 targeted functions combined: `9.56 → 4.84 ms/tick`, `1.98×`):**
-- `BuildGrid_4E7950`: `11,909.8 → 4,494.6 µs/call` (**`2.65×`**, max spike **`37.67 → 11.38 ms`**)
-- `FlagDiff_6EF5A0`: `0.47 → 0.11 µs/call` (**`4.27×`**, `246,269` verify checks, `0` mismatches)
-- `Team_Update_842D90`: `0.21 → 0.04 µs/call` (**`5.25×`**)
-- `AIPwrAdv_89AE70`: `44.60 → 19.98 µs/call` (**`2.23×`**)
-- `AIHasObj_89B9F0`: `51.40 → 23.39 µs/call` (**`2.20×`**)
-- `LocomPick_73ABC0`: `0.11 → 0.05 µs/call` (**`2.20×`**, 83% hit rate)
-- `AIBld_Score_8939C0`: `124.69 → 62.43 µs/call` (**`2.00×`**)
-- `Coll_Stage3_NarrowMT`: `1,860.6 → 1,320.1 µs/tick` (**`1.41×`**, max `8.56 → 3.21 ms`)
-- `NuggetEvt_726740`: rejected `88,938 / 102,368` (**`86.9%`**) non-listening objects inside QuadTree traversal (`0` mismatches)
+**Average FPS & Low FPS Progression (`v0.1.2` vs `v0.1.3` on `corona_pathxf_seed2`):**
+
+| Metric | `v0.1.2` (`OFF → ON`) | **`v0.1.3` (`OFF → ON`)** | Incremental `v0.1.3` vs `v0.1.2` |
+|---|---:|---:|---:|
+| **Avg FPS (Centroid-Matched)** | `21.52 → 21.90` (`+1.76%`) | **`23.59 → 24.57`** (**`+4.16%`**) | **`+2.4%` additional Avg FPS** |
+| **Logic Tick Speed (`ms/tick`)** | `93.17 → 91.07 ms` (`+2.31%`) | **`84.81 → 81.40 ms`** (**`+4.18%`**) | **`+1.9%` additional tick speed** |
+| **~1% Low FPS** (`1000 / (2s LogicMax + EngineAvg)`) | `9.21 → 11.79` (`+28.0%`) | **`9.25 → 13.51`** (**`+46.1%`**) | **`+14.6%` higher ~1% Low FPS** |
+| **Worst-Frame 0.1% Low FPS** | `6.27 → 9.79` (`+56.1%`) | **`5.79 → 10.55`** (**`+82.2%`**) | **`+7.8%` higher 0.1% Low FPS** |
+| **Avg 2s-Window Worst Logic Spike** | `106.9 → 79.3 ms` | **`109.8 → 68.7 ms`** | **`-10.6 ms` lower peak stutter** |
+| **`TheAI::update` Max Single-Tick Spike** | `78.0 → 45.2 ms` (`1.73×`) | **`101.1 → 35.9 ms`** (**`2.82×`**) | **`-9.3 ms` lower AI spike** |
+
+**Per-Release Normalized Contribution on `corona_pathxf_seed2` (normalized to `v0.1.3` `84.81 ms/tick` baseline; 18 tracked functions `11.57 → 6.64 ms/tick`, `+4.94 ms/tick` total saved):**
+- **`v0.1.0`** (`Coll_Stage1/3`, `Team_Update`, `Squad_70CAC0`, `Path_69C160/690680`): `+0.40 ms/tick` (**8%** of tracked savings)
+- **`v0.1.1`** (`AIBld_Score` v1, `AIStrat_Target`): `+0.54 ms/tick` (**11%** of tracked savings)
+- **`v0.1.2`** (`BuildGrid` static mask `2.65×`, `FlagDiff` `4.67×`, `AIHasObj` v1 `2.20×`, `LocomPick` `2.25×`, `AIPwrAdv` v1 `2.23×`, `NuggetEvt` `1.03×`): **`+3.57 ms/tick`** (**72%** of tracked savings)
+- **`v0.1.3`** (Incremental over `v0.1.2`: `AIHasObj` `2.20× → 13.23×` `+0.24 ms`, `BuildGrid` `Cb_C5F100` early-stop `2.65× → 2.97×` `+0.07 ms`, `AIMicro_Sensor` `1.20×` `+0.06 ms`, `AIStrat_Cent` `19.58×` `+0.03 ms`, `TgtFind`/`TgtSupp`/`Score`/`PwrAdv` `+0.05 ms`): **`+0.45 ms/tick`** tracked (**9%**) + **`-10.6 ms` average worst-frame spike reduction** (`~1% Low` `11.79 → 13.51 FPS`)
 
 ### Benchmark B: Chokepoint Army Collision Stress Suite (`M1_CollPileup` — `seed_origin_phase3.RA3Skirmish`)
-- **Automated `engine/eval_suite.ps1 -Scenario M1_CollPileup` (`v0.1.2`)**: `8.36 → 21.24 FPS` (**`2.54×`**), `SimHz 4.18 → 10.60` (**`2.54×`**), **`10,039,764` live checks, `0` mismatches** (`Coll_Stage3_NarrowMT` `147.0 → 23.3 ms/tick` = **`6.30×`**, `Coll_Stage1` **`4.63×`**, `AIStrat_Target` **`4.11×`**, `Squad_70CAC0` **`22.24×`**).
+- **Automated `engine/eval_suite.ps1 -Scenario M1_CollPileup` (`v0.1.3`, `scorecard_20261225_230331.md`)**:
+  - **Avg FPS**: `9.08 → 22.73 FPS` (**`2.50×`**; steady-state 2s avg `8.73 → 22.98 FPS`, `2.63×`)
+  - **Low FPS**: 2s P10 Low **`7.58 → 21.61 FPS` (`2.85×`)**, single-frame ~1% Low **`4.99 → 16.10 FPS` (`3.23×`)**, worst-frame 0.1% Low **`3.24 → 5.77 FPS` (`1.78×`)**
+  - **`TheAI::update`**: `10.92 → 5.57 ms/tick` (**`1.96×`**) with `0.33 ms/tick` 5-core pre-pass wall time
+  - **Verification**: **`9,389,323` live shadow checks, `0` mismatches** (`Coll_Stage3_NarrowMT` `6.05×`, `AIStrat_Cent_89D590` **`36.15×`**, `AIHasObj_89B9F0` **`30.93×`**, `AIBld_Score_8939C0` **`3.14×`**, `TgtFind_836A80` **`1.41×`** `+1.25 ms/tick`, `AIMicro_Sensor_8C6780` **`1.02×`**)
+  - **Incremental `v0.1.3` over `v0.1.2` on `M1`**: **`+1.31 ms/tick`** net (`TgtFind` `+1.25 ms` + 5-core AI pre-pass `+0.39 ms` minus `0.33 ms` pool wall; `21.24 → 22.73 FPS`), while `v0.1.0` accounts for `~90%` (`+118.5 ms/tick`) and `v0.1.1` accounts for `~4.1%` (`+5.43 ms/tick`) of the `2.50×` pileup gain.
+
+### Benchmark C: Light-Load AI Regression Guard (`M2_LightAI` — `m2_aibuild_seed.RA3Skirmish`)
+- **Automated `engine/eval_suite.ps1 -Scenario M2_LightAI` (`v0.1.3`, `scorecard_20261225_225803.md`)**:
+  - **Avg FPS**: `30.04 → 30.04 FPS` (**`1.00×`**), **2s P10 Low**: `30.18 → 30.0+ FPS` (zero light-load MT wakeup regression due to adaptive `>= 1,400` snapshot-entry threshold)
+  - **Per-Function Highlights**: `AIStrat_Cent_89D590` **`4.47×`**, `AIHasObj_89B9F0` **`1.97×`**, `TgtFind_836A80` **`1.63×`**, `AIMicro_Sensor_8C6780` **`1.01×`**
+  - **Verification**: **`358,556` live shadow checks, `0` mismatches**.
 
 ---
 

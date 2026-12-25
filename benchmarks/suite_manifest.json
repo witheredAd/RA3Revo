@@ -20,7 +20,10 @@
         "AIPwrAdv_89AE70":       { "minCalls": 15,    "verifyKeys": ["PwrAdv"],                 "minVerify": 10 },
         "AIHasObj_89B9F0":       { "minCalls": 200,   "verifyKeys": ["HasObj"],                 "minVerify": 100 },
         "FlagDiff_6EF5A0":       { "minCalls": 50000, "verifyKeys": ["FlagDiff"],               "minVerify": 5000 },
-        "LocomPick_73ABC0":      { "minCalls": 25000, "verifyKeys": ["Locom"],                  "minVerify": 5000 }
+        "LocomPick_73ABC0":      { "minCalls": 25000, "verifyKeys": ["Locom"],                  "minVerify": 5000 },
+        "TgtFind_836A80":        { "minCalls": 20000, "verifyKeys": ["TgtFind"],                "minVerify": 5000 },
+        "AIMicro_Sensor_8C6780": { "minCalls": 100,   "verifyKeys": ["MicroSens"],              "minVerify": 200 },
+        "AIStrat_Cent_89D590":   { "minCalls": 100,   "verifyKeys": ["StratCent"],              "minVerify": 50 }
       }
     },
     {
@@ -36,7 +39,9 @@
         "AIHasObj_89B9F0":       { "minCalls": 150,   "verifyKeys": ["HasObj"],                 "minVerify": 100 },
         "Team_Update_842D90":    { "minCalls": 2000,  "verifyKeys": ["Team"],                   "minVerify": 500 },
         "FlagDiff_6EF5A0":       { "minCalls": 10000, "verifyKeys": ["FlagDiff"],               "minVerify": 1000 },
-        "LocomPick_73ABC0":      { "minCalls": 10000, "verifyKeys": ["Locom"],                  "minVerify": 1000 }
+        "LocomPick_73ABC0":      { "minCalls": 10000, "verifyKeys": ["Locom"],                  "minVerify": 1000 },
+        "TgtFind_836A80":        { "minCalls": 5000,  "verifyKeys": ["TgtFind"],                "minVerify": 1000 },
+        "AIStrat_Cent_89D590":   { "minCalls": 100,   "verifyKeys": ["StratCent"],              "minVerify": 50 }
       }
     },
     {
@@ -69,7 +74,11 @@
         "Team_Update_842D90":    { "minCalls": 2000,  "verifyKeys": ["Team"],                   "minVerify": 500 },
         "FlagDiff_6EF5A0":       { "minCalls": 50000, "verifyKeys": ["FlagDiff"],               "minVerify": 5000 },
         "LocomPick_73ABC0":      { "minCalls": 25000, "verifyKeys": ["Locom"],                  "minVerify": 5000 },
-        "NuggetEvt_726740":      { "minCalls": 500,   "verifyKeys": ["NugEvt"],                 "minVerify": 100 }
+        "NuggetEvt_726740":      { "minCalls": 500,   "verifyKeys": ["NugEvt"],                 "minVerify": 100 },
+        "TgtFind_836A80":        { "minCalls": 50000, "verifyKeys": ["TgtFind"],                "minVerify": 5000 },
+        "TgtSupp_835770":        { "minCalls": 1000,  "verifyKeys": ["TgtSupp"],                "minVerify": 500 },
+        "AIMicro_Sensor_8C6780": { "minCalls": 500,   "verifyKeys": ["MicroSens"],              "minVerify": 500 },
+        "AIStrat_Cent_89D590":   { "minCalls": 300,   "verifyKeys": ["StratCent"],              "minVerify": 100 }
       }
     }
   ]
