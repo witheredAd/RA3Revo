@@ -4,7 +4,38 @@ All benchmarks below were run in the **same session** with the game window in th
 
 ---
 
-## 1. Full 4-Way Benchmarks
+## 1. Multi-Scenario Real-Combat & Stress Benchmarks (`v0.1.2`)
+
+### Benchmark A: Corona Mod 3.259 + PathXF Symmetric 5-Slice Sandwich (`corona_pathxf_seed2.RA3Skirmish`)
+- **Workload**: Real 8-player dispersed late-game save (~16,600 `UpdateModule`s, ~3,000 units, ~950 collision pairs, zero `RA3REVO_XRAY` overhead).
+- **Method**: Time-centroid-matched 5-slice symmetric interleaving (`OFF_1 → ON_1 → OFF_2 → ON_2 → OFF_3`, 8s each, centroid `t = 20.0s` for both `OFF` and `ON` to cancel battle-escalation drift) followed by live `VERIFY` (`455,943` checks, `0` mismatches; cumulative Corona verification `1,749,672`+ checks, `0` mismatches).
+
+| Slice / Summary | Frame Range | Avg RenderFPS | Avg SimHz | Logic Tick Cost |
+|---|---:|---:|---:|---:|
+| `OFF_1` (`F8=OFF`) | `4415..4506` | `22.66 FPS` | `11.33 Hz` | `88.28 ms/tick` |
+| `ON_1` (`F8=ON`) | `4506..4594` | `21.82 FPS` | `10.97 Hz` | `91.14 ms/tick` |
+| `OFF_2` (`F8=OFF`) | `4594..4678` | `20.91 FPS` | `10.46 Hz` | `95.64 ms/tick` |
+| `ON_2` (`F8=ON`) | `4678..4766` | `21.98 FPS` | `10.99 Hz` | `90.99 ms/tick` |
+| `OFF_3` (`F8=OFF`) | `4766..4852` | `21.60 FPS` | `10.74 Hz` | `93.13 ms/tick` |
+| **Centroid-Matched Result** | **`OFF` vs `ON`** | **`21.52 → 21.90 FPS` (`+1.76%`)** | **`10.75 → 10.98 Hz`** | **`93.17 → 91.07 ms` (`+2.31%`)** |
+
+**Per-Function Scorecard on `corona_pathxf_seed2` (14 targeted functions combined: `9.56 → 4.84 ms/tick`, `1.98×`):**
+- `BuildGrid_4E7950`: `11,909.8 → 4,494.6 µs/call` (**`2.65×`**, max spike **`37.67 → 11.38 ms`**)
+- `FlagDiff_6EF5A0`: `0.47 → 0.11 µs/call` (**`4.27×`**, `246,269` verify checks, `0` mismatches)
+- `Team_Update_842D90`: `0.21 → 0.04 µs/call` (**`5.25×`**)
+- `AIPwrAdv_89AE70`: `44.60 → 19.98 µs/call` (**`2.23×`**)
+- `AIHasObj_89B9F0`: `51.40 → 23.39 µs/call` (**`2.20×`**)
+- `LocomPick_73ABC0`: `0.11 → 0.05 µs/call` (**`2.20×`**, 83% hit rate)
+- `AIBld_Score_8939C0`: `124.69 → 62.43 µs/call` (**`2.00×`**)
+- `Coll_Stage3_NarrowMT`: `1,860.6 → 1,320.1 µs/tick` (**`1.41×`**, max `8.56 → 3.21 ms`)
+- `NuggetEvt_726740`: rejected `88,938 / 102,368` (**`86.9%`**) non-listening objects inside QuadTree traversal (`0` mismatches)
+
+### Benchmark B: Chokepoint Army Collision Stress Suite (`M1_CollPileup` — `seed_origin_phase3.RA3Skirmish`)
+- **Automated `engine/eval_suite.ps1 -Scenario M1_CollPileup` (`v0.1.2`)**: `8.36 → 21.24 FPS` (**`2.54×`**), `SimHz 4.18 → 10.60` (**`2.54×`**), **`10,039,764` live checks, `0` mismatches** (`Coll_Stage3_NarrowMT` `147.0 → 23.3 ms/tick` = **`6.30×`**, `Coll_Stage1` **`4.63×`**, `AIStrat_Target` **`4.11×`**, `Squad_70CAC0` **`22.24×`**).
+
+---
+
+## 2. Historical 4-Way Progression Benchmarks
 
 ### Benchmark 1: `stress_seed_origin.RA3Skirmish`
 Load: ~7,100–7,800 `UpdateModule`s, ~42,000 collision pairs.
@@ -49,7 +80,7 @@ Load: ~13,700 `UpdateModule`s, ~39,000 collision pairs (`Frame 4958` vs `Frame 4
 
 ---
 
-## 2. Automated Live Shadow Determinism Self-Test
+## 3. Automated Live Shadow Determinism Self-Test
 
 `engine/test_determinism.ps1` launches `ra3_1.12.game` with `RA3REVO_VERIFY=1` and verifies **every single skip, short-circuit, and fast-path live against the original vanilla functions byte-for-byte**:
 
@@ -76,7 +107,7 @@ Latest verified result (commit `9e2d561`, `v0.1.1`):
 
 ---
 
-## 3. Rapid Hotkey Toggle Stress Test
+## 4. Rapid Hotkey Toggle Stress Test
 
 Setting `RA3REVO_STRESS_TOGGLE=1` automatically toggles `F8` every 3 simulation frames and `F7` every 5 frames during heavy combat, validating live cache invalidation and fallback boundaries across all 4 `F7 × F8` combinations:
 - `seed_origin_phase3.RA3Skirmish`: 75 live toggles, 0 crashes
@@ -84,7 +115,7 @@ Setting `RA3REVO_STRESS_TOGGLE=1` automatically toggles `F8` every 3 simulation 
 
 ---
 
-## 4. Automated A/B Benchmark Runner (`engine/bench_auto.ps1`)
+## 5. Automated A/B Benchmark Runner (`engine/bench_auto.ps1`)
 
 `engine/bench_auto.ps1` supports three modes:
 
@@ -97,7 +128,7 @@ Setting `RA3REVO_STRESS_TOGGLE=1` automatically toggles `F8` every 3 simulation 
 
 ---
 
-## 5. Stress-Test Map Generator (`make_stress_map.py`)
+## 6. Stress-Test Map Generator (`make_stress_map.py`)
 
 `make_stress_map.py` (backed by `ra3_map_io.py` for lossless RA3 `RefPack` / `CkMp` chunk I/O) generates **`RA3Revo_StressBench`**, a 100% native-script vanilla 6-player stress-test map with zero Lua or mod-asset dependencies:
 - Grants all 6 players unlimited economy/power

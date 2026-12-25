@@ -370,7 +370,10 @@ foreach ($sc in $selected) {
         "AIBld_Score_8939C0",
         "AIPwrAdv_89AE70",
         "AIHasObj_89B9F0",
-        "BuildGrid_4E7950"
+        "BuildGrid_4E7950",
+        "FlagDiff_6EF5A0",
+        "LocomPick_73ABC0",
+        "NuggetEvt_726740"
     )
 
     $targetMap = @{}
@@ -390,6 +393,9 @@ foreach ($sc in $selected) {
         "AIPwrAdv_89AE70"       = @("PwrAdv")
         "AIHasObj_89B9F0"       = @("HasObj")
         "BuildGrid_4E7950"      = @("BldGrid")
+        "FlagDiff_6EF5A0"       = @("FlagDiff")
+        "LocomPick_73ABC0"      = @("Locom")
+        "NuggetEvt_726740"      = @("NugEvt")
     }
 
     foreach ($fn in $allFuncNames) {
@@ -493,7 +499,8 @@ $mdLines.Add("| :--- | :--- |")
 foreach ($fn in @(
     "Coll_Stage1_998010","Coll_Stage3_NarrowMT","Team_Update_842D90","Squad_70CAC0",
     "Path_69C160","Path_690680","AIStrat_Target_8C8E60","AIBld_Score_8939C0",
-    "AIPwrAdv_89AE70","AIHasObj_89B9F0","BuildGrid_4E7950"
+    "AIPwrAdv_89AE70","AIHasObj_89B9F0","BuildGrid_4E7950",
+    "FlagDiff_6EF5A0","LocomPick_73ABC0","NuggetEvt_726740"
 )) {
     $st = if ($globalFuncStatus.ContainsKey($fn)) { $globalFuncStatus[$fn] } else { "UNCOVERED" }
     $mdLines.Add("| ``$fn`` | $st |")

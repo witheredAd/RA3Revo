@@ -420,6 +420,9 @@ uint64_t g_verifyBldScoreChk = 0;
 uint64_t g_verifyPwrAdvChk   = 0;
 uint64_t g_verifyHasObjChk   = 0;
 uint64_t g_verifyBldGridChk  = 0;
+uint64_t g_verifyFlagDiffChk = 0;
+uint64_t g_verifyLocomChk    = 0;
+uint64_t g_verifyNugEvtChk   = 0;
 uint32_t g_verifyMismatchLogs = 0;
 
 // Unified Per-Function OFF/ON Telemetry + Cross-Function Reuse Counters
@@ -435,6 +438,9 @@ enum OptFuncId {
     OF_PWR_ADV,
     OF_HAS_OBJ,
     OF_BLD_GRID,
+    OF_FLAG_DIFF,
+    OF_LOCOM_PICK,
+    OF_NUGGET_EVT,
     OF_COUNT
 };
 static const char* const kOptFuncNames[OF_COUNT] = {
@@ -448,7 +454,10 @@ static const char* const kOptFuncNames[OF_COUNT] = {
     "AIBld_Score_8939C0",
     "AIPwrAdv_89AE70",
     "AIHasObj_89B9F0",
-    "BuildGrid_4E7950"
+    "BuildGrid_4E7950",
+    "FlagDiff_6EF5A0",
+    "LocomPick_73ABC0",
+    "NuggetEvt_726740"
 };
 struct OptFuncStat {
     uint64_t calls;
@@ -488,6 +497,19 @@ inline void addOptFuncFastHit(OptFuncId id, uint64_t n = 1) {
     g_optFuncCum[id].fastHits += n;
 }
 
+inline void recordOptFuncSampled(OptFuncId id, uint64_t dtCycles, uint64_t stride, uint64_t fastInc) {
+    OptFuncStat& w = g_optFuncWin[id];
+    w.calls += stride;
+    w.fastHits += fastInc;
+    w.cycles += dtCycles * stride;
+    if (dtCycles > w.maxCycles) w.maxCycles = dtCycles;
+    OptFuncStat& c = g_optFuncCum[id];
+    c.calls += stride;
+    c.fastHits += fastInc;
+    c.cycles += dtCycles * stride;
+    if (dtCycles > c.maxCycles) c.maxCycles = dtCycles;
+}
+
 inline void resetVerifyCounters() {
     g_verifyChecks      = 0;
     g_verifyMismatches  = 0;
@@ -506,6 +528,9 @@ inline void resetVerifyCounters() {
     g_verifyPwrAdvChk   = 0;
     g_verifyHasObjChk   = 0;
     g_verifyBldGridChk  = 0;
+    g_verifyFlagDiffChk = 0;
+    g_verifyLocomChk    = 0;
+    g_verifyNugEvtChk   = 0;
     g_verifyMismatchLogs = 0;
 }
 
@@ -553,8 +578,11 @@ enum AutoAbvState {
     ABV_IDLE = 0,
     ABV_WAIT_SIM,
     ABV_WARMUP,
-    ABV_OFF,
-    ABV_ON,
+    ABV_OFF_1,
+    ABV_ON_1,
+    ABV_OFF_2,
+    ABV_ON_2,
+    ABV_OFF_3,
     ABV_VERIFY,
     ABV_DONE
 };
@@ -564,6 +592,23 @@ int64_t      g_abvPhaseStartQpc  = 0;
 uint64_t     g_abvPhaseStartTsc  = 0;
 uint32_t     g_abvPhaseStartFrm  = 0;
 uint32_t     g_abvPhaseRenderCnt = 0;
+
+struct AbvAccum {
+    double      wallMs;
+    uint64_t    tsc;
+    uint32_t    simFrames;
+    uint32_t    renderFrames;
+    uint32_t    firstFrm;
+    uint32_t    lastFrm;
+    OptFuncStat opt[OF_COUNT];
+    uint64_t    compHits, compBuilds, s0fHits, s0fBuilds, skHits, skBuilds, p69Hits, bg1, bg2, bgMemo, nugPass, nugRaw;
+};
+AbvAccum g_abvOffAcc{};
+AbvAccum g_abvOnAcc{};
+double   g_abvSliceFps[5]{};
+double   g_abvSliceSimHz[5]{};
+double   g_abvSliceMsPerTick[5]{};
+uint32_t g_abvSliceFrames[5]{};
 
 inline void updateWindowTitleHud();
 
@@ -617,13 +662,24 @@ enum AiuProbeId {
     AIU_S1_8C9290,
     AIU_S1_8BE330,
     AIU_S1_VFN2C,
+    AIU_7A9_6EF5A0,
+    AIU_7A9_SMUPD,
+    AIU_7A9_VFN2A0,
+    AIU_WS_838150,
+    AIU_WS_7768A0,
+    AIU_WS_75A070,
+    AIU_WS_79B8D0,
+    AIU_WS_78B5F0,
+    AIU_WS_759DF0,
     AIU_COUNT
 };
 static const char* const kAiuNames[AIU_COUNT] = {
     "7560C0", "7558B0", "837E90(TgtH)", "4E8BF0", "830320",
     "7A9870(Loc)", "73AEA0", "7215B0", "70CAC0(Grp)", "69D240(Pass)",
     "69C160", "690680", "S1:8A71E0", "S1:8D3D50", "S1:8C95A0", "S1:8D0390",
-    "S1:8C9290", "S1:8BE330", "S1:Vfn2C"
+    "S1:8C9290", "S1:8BE330", "S1:Vfn2C",
+    "7A9:FlagDiff", "7A9:SMUpd", "7A9:Vfn2A0",
+    "WS:Turret", "WS:7768A0", "WS:TgtChk", "WS:BestWeap", "WS:78B5F0", "WS:CanFire"
 };
 uint64_t g_aiuCycles[AIU_COUNT]{};
 uint32_t g_aiuCalls[AIU_COUNT]{};
@@ -3712,6 +3768,869 @@ TeamGroupCacheEntry g_teamGrpCache[TEAM_GRP_CACHE_CAP]{};
 uint64_t g_squad70CAC0FastHits = 0;
 uint64_t g_squad70CAC0FullRuns = 0;
 
+// X-Ray-only per-WeaponEffectNugget vtable RDTSC profiler (exposes what eats 0x0075A5D0!)
+constexpr uint32_t MAX_NUGGET_STATS = 64;
+struct NuggetVtableStat {
+    uintptr_t vtable;
+    uintptr_t fn;
+    uint32_t  calls;
+    uint64_t  cycles;
+    uint64_t  maxCycles;
+};
+NuggetVtableStat g_nuggetStats[MAX_NUGGET_STATS]{};
+uint32_t         g_nuggetStatCount = 0;
+
+// X-Ray-only AIState Top-5 profiler (inside 0x007A9870 -> m_stateMachine->update!)
+constexpr uint32_t MAX_AISTATE_STATS = 64;
+struct AiStateStat {
+    uintptr_t vtable;
+    uint32_t  stateId;
+    uint32_t  calls;
+    uint64_t  cycles;
+};
+AiStateStat g_aiStateStats[MAX_AISTATE_STATS]{};
+uint32_t    g_aiStateStatCount = 0;
+AiStateStat g_aiSubStateStats[MAX_AISTATE_STATS]{};
+uint32_t    g_aiSubStateStatCount = 0;
+AiStateStat g_aiL3StateStats[MAX_AISTATE_STATS]{};
+uint32_t    g_aiL3StateStatCount = 0;
+AiStateStat g_turretStateStats[MAX_AISTATE_STATS]{};
+uint32_t    g_turretStateStatCount = 0;
+
+// X-Ray-only TargetHandler::update (0x00837E90) internal sub-call profiler
+enum ThSubId { TH_835610 = 0, TH_8266D0, TH_826310, TH_829640, TH_7FE520, TH_8264F0, TH_8378F0, TH_TURRET_837E90,
+               TH_836890, TH_836A80_EMPTY, TH_836A80_HIT, TH_831970, TH_835930, TH_COUNT };
+static const char* const kThSubNames[TH_COUNT] = {
+    "Sync8356", "Get8266", "Val8263", "Best8296", "Can7FE5", "Rdy8264", "Acq8378", "TurTgtH",
+    "Acq6890", "FindEmpty", "FindHit", "Par8319", "Alt8359"
+};
+uint64_t g_thSubCycles[TH_COUNT]{};
+uint32_t g_thSubCalls[TH_COUNT]{};
+
+uint8_t __fastcall Hook_TH_835610_XRay(void* s, void*) { uint64_t c0=rdtscNow(); uint8_t r=reinterpret_cast<uint8_t(__thiscall*)(void*)>(0x00835610u)(s); g_thSubCycles[TH_835610]+=rdtscNow()-c0; g_thSubCalls[TH_835610]++; return r; }
+void*   __fastcall Hook_TH_8266D0_XRay(void* s, void*, uint32_t a) { uint64_t c0=rdtscNow(); void* r=reinterpret_cast<void*(__thiscall*)(void*,uint32_t)>(0x008266D0u)(s,a); g_thSubCycles[TH_8266D0]+=rdtscNow()-c0; g_thSubCalls[TH_8266D0]++; return r; }
+uint8_t __fastcall Hook_TH_826310_XRay(void* s, void*, void* a, uint32_t b, uint32_t c, uint32_t d, uint32_t e) { uint64_t c0=rdtscNow(); uint8_t r=reinterpret_cast<uint8_t(__thiscall*)(void*,void*,uint32_t,uint32_t,uint32_t,uint32_t)>(0x00826310u)(s,a,b,c,d,e); g_thSubCycles[TH_826310]+=rdtscNow()-c0; g_thSubCalls[TH_826310]++; return r; }
+void*   __fastcall Hook_TH_829640_XRay(void* s, void*, uint32_t a) { uint64_t c0=rdtscNow(); void* r=reinterpret_cast<void*(__thiscall*)(void*,uint32_t)>(0x00829640u)(s,a); g_thSubCycles[TH_829640]+=rdtscNow()-c0; g_thSubCalls[TH_829640]++; return r; }
+uint8_t __fastcall Hook_TH_7FE520_XRay(void* s, void*) { uint64_t c0=rdtscNow(); uint8_t r=reinterpret_cast<uint8_t(__thiscall*)(void*)>(0x007FE520u)(s); g_thSubCycles[TH_7FE520]+=rdtscNow()-c0; g_thSubCalls[TH_7FE520]++; return r; }
+uint8_t __fastcall Hook_TH_8264F0_XRay(void* s, void*) { uint64_t c0=rdtscNow(); uint8_t r=reinterpret_cast<uint8_t(__thiscall*)(void*)>(0x008264F0u)(s); g_thSubCycles[TH_8264F0]+=rdtscNow()-c0; g_thSubCalls[TH_8264F0]++; return r; }
+void    __fastcall Hook_TH_8378F0_XRay(void* s, void*, uint32_t a) { uint64_t c0=rdtscNow(); reinterpret_cast<void(__thiscall*)(void*,uint32_t)>(0x008378F0u)(s,a); g_thSubCycles[TH_8378F0]+=rdtscNow()-c0; g_thSubCalls[TH_8378F0]++; }
+void    __fastcall Hook_TH_Tur837E90_XRay(void* s, void*, uint32_t f) { uint64_t c0=rdtscNow(); reinterpret_cast<void(__thiscall*)(void*,uint32_t)>(0x00837E90u)(s,f); g_thSubCycles[TH_TURRET_837E90]+=rdtscNow()-c0; g_thSubCalls[TH_TURRET_837E90]++; }
+void    __fastcall Hook_TH_836890_XRay(void* s, void*) { uint64_t c0=rdtscNow(); reinterpret_cast<void(__thiscall*)(void*)>(0x00836890u)(s); g_thSubCycles[TH_836890]+=rdtscNow()-c0; g_thSubCalls[TH_836890]++; }
+uint8_t __fastcall Hook_TH_831970_XRay(void* s, void*, void* outVec) { uint64_t c0=rdtscNow(); uint8_t r=reinterpret_cast<uint8_t(__thiscall*)(void*,void*)>(0x00831970u)(s,outVec); g_thSubCycles[TH_831970]+=rdtscNow()-c0; g_thSubCalls[TH_831970]++; return r; }
+uint8_t __fastcall Hook_TH_835930_XRay(void* s, void*, void* outVec) { uint64_t c0=rdtscNow(); uint8_t r=reinterpret_cast<uint8_t(__thiscall*)(void*,void*)>(0x00835930u)(s,outVec); g_thSubCycles[TH_835930]+=rdtscNow()-c0; g_thSubCalls[TH_835930]++; return r; }
+
+// Phase 7A: High-Impact Corona & Vanilla Deterministic Engine Optimizations
+//   1. FlagDiff_6EF5A0   (0x006EF5A0 + 0x005A2750/0x005A2850): SSE2 88B flag compare + per-template Lua flag-event filter
+//   2. LocomPick_73ABC0  (0x0073ABC0 inside 0x007DCFD0): Exact single-locomotor no-op short-circuit
+//   3. NuggetEvt_726740  (0x00726740 + 0x005A0060): Inline Lua-listener PartitionFilter before vector/quicksort/Lua dispatch
+
+struct QtIterVec {
+    uintptr_t begin;     // +0x00 (array of {Object*, float distSq}, 8 bytes each)
+    uintptr_t end;       // +0x04
+    uintptr_t cap;       // +0x08
+    uint32_t  pad0C;     // +0x0C
+    uintptr_t cur;       // +0x10
+    uint32_t  refCount;  // +0x14
+};
+
+// Shared L1 direct-mapped cache: (LuaEventList*, eventHash) -> hasNonEmptyHandler (immutable per ObjectTemplate!)
+constexpr uint32_t LUA_EV_CACHE_SIZE = 4096u;
+constexpr uint32_t LUA_EV_CACHE_MASK = LUA_EV_CACHE_SIZE - 1u;
+struct LuaEvCacheEntry {
+    uintptr_t evList;
+    uint32_t  evHash;
+    uint8_t   valid;
+    uint8_t   hasHandler;
+    uint16_t  pad;
+};
+static LuaEvCacheEntry g_luaEvCache[LUA_EV_CACHE_SIZE]{};
+
+static inline uintptr_t getObjLuaEventList(uintptr_t obj) {
+    uintptr_t scriptMod = *reinterpret_cast<const uintptr_t*>(obj + 0x370);
+    if (!scriptMod) return 0u;
+    uintptr_t vt = *reinterpret_cast<const uintptr_t*>(scriptMod);
+    if (!vt) return 0u;
+    using FnGetEvList = uintptr_t(__thiscall*)(void*);
+    return reinterpret_cast<FnGetEvList>(*reinterpret_cast<const uintptr_t*>(vt + 0x04))(reinterpret_cast<void*>(scriptMod));
+}
+
+static inline bool luaEventListHasHandler(uintptr_t evList, uint32_t evHash) {
+    if (!evList) return false;
+    uintptr_t beg = *reinterpret_cast<const uintptr_t*>(evList + 0x08);
+    uintptr_t end = *reinterpret_cast<const uintptr_t*>(evList + 0x0C);
+    if (beg == end) return false;
+
+    uint32_t slot = ((static_cast<uint32_t>(evList) >> 3) ^ (evHash * 2654435761u)) & LUA_EV_CACHE_MASK;
+    LuaEvCacheEntry& ce = g_luaEvCache[slot];
+    if (ce.valid && ce.evList == evList && ce.evHash == evHash) {
+        return ce.hasHandler != 0u;
+    }
+
+    // Cold miss (once per (ObjectTemplate, eventHash)): call vanilla 0x0059FF80 so sorting & lookup are 100% identical!
+    uint8_t outFlag = 0;
+    using FnLookup = uintptr_t(__thiscall*)(void*, uint32_t, uint8_t*);
+    uintptr_t strSlot = reinterpret_cast<FnLookup>(0x0059FF80u)(reinterpret_cast<void*>(evList), evHash, &outFlag);
+    bool has = false;
+    if (strSlot) {
+        const char* strData = *reinterpret_cast<const char* const*>(strSlot);
+        if (strData && *reinterpret_cast<const uint16_t*>(strData - 4) != 0u) {
+            has = true;
+        }
+    }
+    ce.evList     = evList;
+    ce.evHash     = evHash;
+    ce.hasHandler = has ? 1u : 0u;
+    ce.valid      = 1u;
+    return has;
+}
+
+// Per-LuaEventList pre-indexed cache of matching ModelCondition (0x150..0x154) & ObjectStatus (0x160..0x164) global events
+constexpr uint32_t LUA_FLAG_CACHE_SIZE = 256u;
+constexpr uint32_t LUA_FLAG_CACHE_MASK = LUA_FLAG_CACHE_SIZE - 1u;
+constexpr uint32_t LUA_FLAG_MAX_MATCH  = 16u;
+struct LuaFlagFilterEntry {
+    uintptr_t evList;
+    uintptr_t mcBeg;
+    uintptr_t mcEnd;
+    uintptr_t osBeg;
+    uintptr_t osEnd;
+    uint8_t   valid;
+    uint8_t   mcOverflow;
+    uint8_t   osOverflow;
+    uint8_t   mcCount;
+    uint8_t   osCount;
+    uintptr_t mcPtrs[LUA_FLAG_MAX_MATCH];
+    uintptr_t osPtrs[LUA_FLAG_MAX_MATCH];
+};
+static LuaFlagFilterEntry g_luaFlagCache[LUA_FLAG_CACHE_SIZE]{};
+
+static inline const LuaFlagFilterEntry& getLuaFlagFilter(uintptr_t evList, uintptr_t luaEng) {
+    uintptr_t mcBeg = *reinterpret_cast<const uintptr_t*>(luaEng + 0x150);
+    uintptr_t mcEnd = *reinterpret_cast<const uintptr_t*>(luaEng + 0x154);
+    uintptr_t osBeg = *reinterpret_cast<const uintptr_t*>(luaEng + 0x160);
+    uintptr_t osEnd = *reinterpret_cast<const uintptr_t*>(luaEng + 0x164);
+
+    uint32_t slot = ((static_cast<uint32_t>(evList) >> 3) * 2654435761u) & LUA_FLAG_CACHE_MASK;
+    LuaFlagFilterEntry& fe = g_luaFlagCache[slot];
+    if (fe.valid && fe.evList == evList && fe.mcBeg == mcBeg && fe.mcEnd == mcEnd && fe.osBeg == osBeg && fe.osEnd == osEnd) {
+        return fe;
+    }
+
+    fe.evList     = evList;
+    fe.mcBeg      = mcBeg;
+    fe.mcEnd      = mcEnd;
+    fe.osBeg      = osBeg;
+    fe.osEnd      = osEnd;
+    fe.mcOverflow = 0u;
+    fe.osOverflow = 0u;
+    fe.mcCount    = 0u;
+    fe.osCount    = 0u;
+
+    for (uintptr_t p = mcBeg; p < mcEnd; p += 0x80u) {
+        uint32_t h = *reinterpret_cast<const uint32_t*>(p);
+        if (luaEventListHasHandler(evList, h)) {
+            if (fe.mcCount < LUA_FLAG_MAX_MATCH) fe.mcPtrs[fe.mcCount++] = p;
+            else { fe.mcOverflow = 1u; break; }
+        }
+    }
+    for (uintptr_t p = osBeg; p < osEnd; p += 0x40u) {
+        uint32_t h = *reinterpret_cast<const uint32_t*>(p);
+        if (luaEventListHasHandler(evList, h)) {
+            if (fe.osCount < LUA_FLAG_MAX_MATCH) fe.osPtrs[fe.osCount++] = p;
+            else { fe.osOverflow = 1u; break; }
+        }
+    }
+    fe.valid = 1u;
+    return fe;
+}
+
+static uint32_t g_curNugget726740EvHash = 0u;
+static uint64_t g_nugEvtRawTested = 0;
+static uint64_t g_nugEvtPassed    = 0;
+
+static inline void clearPhase7ACaches() {
+    std::memset(g_luaEvCache, 0, sizeof(g_luaEvCache));
+    std::memset(g_luaFlagCache, 0, sizeof(g_luaFlagCache));
+    g_nugEvtRawTested = 0;
+    g_nugEvtPassed    = 0;
+}
+
+// 1. FlagDiff_6EF5A0 (0x006EF5A0): SSE2 88B direct compare + per-template Lua flag-event skip!
+void __fastcall Hook_FlagDiff_6EF5A0(void* aiPtr, void*) {
+    OptFuncScope _of(OF_FLAG_DIFF);
+    uint64_t t0 = g_xrayEnabled ? __rdtsc() : 0;
+    using FnOrig = void(__thiscall*)(void*);
+    auto fnOrig = reinterpret_cast<FnOrig>(0x006EF5A0u);
+
+    if (!g_multiCoreEnabled.load(std::memory_order_relaxed) || !aiPtr) {
+        fnOrig(aiPtr);
+        if (g_xrayEnabled) { g_aiuCycles[AIU_7A9_6EF5A0] += (__rdtsc() - t0); g_aiuCalls[AIU_7A9_6EF5A0]++; }
+        return;
+    }
+
+    uintptr_t gl = *reinterpret_cast<const uintptr_t*>(0x00CD8CE4u);
+    if (!gl || *reinterpret_cast<const uint32_t*>(gl + 0x50) < 2u) {
+        fnOrig(aiPtr);
+        if (g_xrayEnabled) { g_aiuCycles[AIU_7A9_6EF5A0] += (__rdtsc() - t0); g_aiuCalls[AIU_7A9_6EF5A0]++; }
+        return;
+    }
+
+    uintptr_t ai  = reinterpret_cast<uintptr_t>(aiPtr);
+    uintptr_t obj = *reinterpret_cast<const uintptr_t*>(ai + 0x08);
+    const uint32_t* curMC = reinterpret_cast<const uint32_t*>(obj + 0xA0);
+    uint32_t*       oldMC = reinterpret_cast<uint32_t*>(ai + 0x2B8);
+    const uint32_t* curOS = reinterpret_cast<const uint32_t*>(obj + 0x80);
+    uint32_t*       oldOS = reinterpret_cast<uint32_t*>(ai + 0x2F4);
+
+    // SSE2 60-byte ModelCondition compare (48B SIMD + 12B scalar)
+    __m128i m0 = _mm_xor_si128(_mm_loadu_si128(reinterpret_cast<const __m128i*>(curMC + 0)),
+                               _mm_loadu_si128(reinterpret_cast<const __m128i*>(oldMC + 0)));
+    __m128i m1 = _mm_xor_si128(_mm_loadu_si128(reinterpret_cast<const __m128i*>(curMC + 4)),
+                               _mm_loadu_si128(reinterpret_cast<const __m128i*>(oldMC + 4)));
+    __m128i m2 = _mm_xor_si128(_mm_loadu_si128(reinterpret_cast<const __m128i*>(curMC + 8)),
+                               _mm_loadu_si128(reinterpret_cast<const __m128i*>(oldMC + 8)));
+    __m128i mOr = _mm_or_si128(_mm_or_si128(m0, m1), m2);
+    uint32_t mcDiff = static_cast<uint32_t>(_mm_movemask_epi8(_mm_cmpeq_epi8(mOr, _mm_setzero_si128())) ^ 0xFFFF)
+                    | (curMC[12] ^ oldMC[12]) | (curMC[13] ^ oldMC[13]) | (curMC[14] ^ oldMC[14]);
+
+    // SSE2 28-byte ObjectStatus compare (16B SIMD + 12B scalar)
+    __m128i s0 = _mm_xor_si128(_mm_loadu_si128(reinterpret_cast<const __m128i*>(curOS + 0)),
+                               _mm_loadu_si128(reinterpret_cast<const __m128i*>(oldOS + 0)));
+    uint32_t osDiff = static_cast<uint32_t>(_mm_movemask_epi8(_mm_cmpeq_epi8(s0, _mm_setzero_si128())) ^ 0xFFFF)
+                    | (curOS[4] ^ oldOS[4]) | (curOS[5] ^ oldOS[5]) | (curOS[6] ^ oldOS[6]);
+
+    if ((mcDiff | osDiff) == 0u) {
+        addOptFuncFastHit(OF_FLAG_DIFF);
+        if (g_verifyEnabled) {
+            g_verifyChecks++;
+            g_verifyFlagDiffChk++;
+            if (std::memcmp(curMC, oldMC, 60) != 0 || std::memcmp(curOS, oldOS, 28) != 0) {
+                g_verifyMismatches++;
+            }
+        }
+        if (g_xrayEnabled) { g_aiuCycles[AIU_7A9_6EF5A0] += (__rdtsc() - t0); g_aiuCalls[AIU_7A9_6EF5A0]++; }
+        return;
+    }
+
+    uintptr_t luaEng = *reinterpret_cast<const uintptr_t*>(0x00CDD17Cu);
+    if (!luaEng || *reinterpret_cast<const uint32_t*>(0x00CDD180u) != 0u) {
+        fnOrig(aiPtr);
+        if (g_xrayEnabled) { g_aiuCycles[AIU_7A9_6EF5A0] += (__rdtsc() - t0); g_aiuCalls[AIU_7A9_6EF5A0]++; }
+        return;
+    }
+
+    // Snapshot new flags BEFORE any Lua callback could mutate obj flags (exact same as vanilla 0x006EF5E5..0x006EF5FA)
+    uint32_t newMC[15];
+    uint32_t newOS[7];
+    if (mcDiff) std::memcpy(newMC, curMC, 60);
+    if (osDiff) std::memcpy(newOS, curOS, 28);
+
+    uintptr_t evList = getObjLuaEventList(obj);
+    bool emptyEvList = (!evList || *reinterpret_cast<const uintptr_t*>(evList + 0x08) == *reinterpret_cast<const uintptr_t*>(evList + 0x0C));
+
+    bool anyFastSkip = false;
+    if (mcDiff) {
+        bool needVanillaMC = false;
+        if (!emptyEvList) {
+            const LuaFlagFilterEntry& fe = getLuaFlagFilter(evList, luaEng);
+            if (fe.mcOverflow) {
+                needVanillaMC = true;
+            } else if (fe.mcCount > 0u) {
+                using FnMatchMC = uint8_t(__thiscall*)(void*, const void*);
+                auto fnMatchMC = reinterpret_cast<FnMatchMC>(0x0056E2B0u);
+                for (uint8_t i = 0; i < fe.mcCount; ++i) {
+                    void* ev = reinterpret_cast<void*>(fe.mcPtrs[i]);
+                    if (fnMatchMC(ev, newMC) && !fnMatchMC(ev, oldMC)) {
+                        needVanillaMC = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (needVanillaMC) {
+            using FnFireMC = void(__thiscall*)(void*, const void*, const void*, void*);
+            reinterpret_cast<FnFireMC>(0x005A2750u)(reinterpret_cast<void*>(luaEng), newMC, oldMC, reinterpret_cast<void*>(obj));
+        } else {
+            anyFastSkip = true;
+            if (g_verifyEnabled) {
+                g_verifyChecks++;
+                g_verifyFlagDiffChk++;
+                // Verify NO global MC event had both a transition AND a handler on this object
+                using FnMatchMC = uint8_t(__thiscall*)(void*, const void*);
+                auto fnMatchMC = reinterpret_cast<FnMatchMC>(0x0056E2B0u);
+                uintptr_t b = *reinterpret_cast<const uintptr_t*>(luaEng + 0x150);
+                uintptr_t e = *reinterpret_cast<const uintptr_t*>(luaEng + 0x154);
+                for (uintptr_t p = b; p < e; p += 0x80u) {
+                    if (fnMatchMC(reinterpret_cast<void*>(p), newMC) && !fnMatchMC(reinterpret_cast<void*>(p), oldMC)) {
+                        if (!emptyEvList && luaEventListHasHandler(evList, *reinterpret_cast<const uint32_t*>(p))) {
+                            g_verifyMismatches++;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        std::memcpy(oldMC, newMC, 60);
+    }
+
+    if (osDiff) {
+        bool needVanillaOS = false;
+        if (!emptyEvList) {
+            const LuaFlagFilterEntry& fe = getLuaFlagFilter(evList, luaEng);
+            if (fe.osOverflow) {
+                needVanillaOS = true;
+            } else if (fe.osCount > 0u) {
+                using FnMatchOS = uint8_t(__thiscall*)(void*, const void*);
+                auto fnMatchOS = reinterpret_cast<FnMatchOS>(0x0056E310u);
+                for (uint8_t i = 0; i < fe.osCount; ++i) {
+                    void* ev = reinterpret_cast<void*>(fe.osPtrs[i]);
+                    if (fnMatchOS(ev, newOS) && !fnMatchOS(ev, oldOS)) {
+                        needVanillaOS = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (needVanillaOS) {
+            using FnFireOS = void(__thiscall*)(void*, const void*, const void*, void*);
+            reinterpret_cast<FnFireOS>(0x005A2850u)(reinterpret_cast<void*>(luaEng), newOS, oldOS, reinterpret_cast<void*>(obj));
+        } else {
+            anyFastSkip = true;
+            if (g_verifyEnabled) {
+                g_verifyChecks++;
+                g_verifyFlagDiffChk++;
+                using FnMatchOS = uint8_t(__thiscall*)(void*, const void*);
+                auto fnMatchOS = reinterpret_cast<FnMatchOS>(0x0056E310u);
+                uintptr_t b = *reinterpret_cast<const uintptr_t*>(luaEng + 0x160);
+                uintptr_t e = *reinterpret_cast<const uintptr_t*>(luaEng + 0x164);
+                for (uintptr_t p = b; p < e; p += 0x40u) {
+                    if (fnMatchOS(reinterpret_cast<void*>(p), newOS) && !fnMatchOS(reinterpret_cast<void*>(p), oldOS)) {
+                        if (!emptyEvList && luaEventListHasHandler(evList, *reinterpret_cast<const uint32_t*>(p))) {
+                            g_verifyMismatches++;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        std::memcpy(oldOS, newOS, 28);
+    }
+
+    if (anyFastSkip) {
+        addOptFuncFastHit(OF_FLAG_DIFF);
+    }
+    if (g_xrayEnabled) { g_aiuCycles[AIU_7A9_6EF5A0] += (__rdtsc() - t0); g_aiuCalls[AIU_7A9_6EF5A0]++; }
+}
+
+// 2. LocomPick_73ABC0 (0x0073ABC0 inside 0x007DCFD0): Exact single-locomotor no-op short-circuit!
+// Proven from 0x0073ABD7..0x0073AC17 + 0x0070CEB0 + 0x006EF43D: when curLoco != NULL and locomotor list
+// has 0 entries or 1 entry == curLoco, 0x0073ABC0 is 100% side-effect-free and skips pathfind grid lookup!
+void __fastcall Hook_LocomPick_73ABC0(void* aiPtr, void*) {
+    OptFuncScope _of(OF_LOCOM_PICK);
+    using FnOrig = void(__thiscall*)(void*);
+    auto fnOrig = reinterpret_cast<FnOrig>(0x0073ABC0u);
+
+    if (!g_multiCoreEnabled.load(std::memory_order_relaxed) || !aiPtr) {
+        fnOrig(aiPtr);
+        return;
+    }
+
+    uintptr_t ai      = reinterpret_cast<uintptr_t>(aiPtr);
+    uintptr_t curLoco = *reinterpret_cast<const uintptr_t*>(ai + 0x21C);
+    if (curLoco) {
+        uintptr_t beg = *reinterpret_cast<const uintptr_t*>(ai + 0x200);
+        uintptr_t end = *reinterpret_cast<const uintptr_t*>(ai + 0x204);
+        if (end == beg || (end - beg == 4u && *reinterpret_cast<const uintptr_t*>(beg) == curLoco)) {
+            addOptFuncFastHit(OF_LOCOM_PICK);
+            if (g_verifyEnabled) {
+                g_verifyChecks++;
+                g_verifyLocomChk++;
+                fnOrig(aiPtr);
+                if (*reinterpret_cast<const uintptr_t*>(ai + 0x21C) != curLoco) {
+                    g_verifyMismatches++;
+                    if (g_verifyMismatchLogs < 20 && g_logFile) {
+                        g_verifyMismatchLogs++;
+                        fprintf(g_logFile, "[VERIFY-MISMATCH] LocomPick_73ABC0 cur=0x%08X after=0x%08X\n",
+                                static_cast<unsigned>(curLoco),
+                                static_cast<unsigned>(*reinterpret_cast<const uintptr_t*>(ai + 0x21C)));
+                        fflush(g_logFile);
+                    }
+                }
+            }
+            return;
+        }
+    }
+    fnOrig(aiPtr);
+}
+
+// 3. NuggetEvt_726740 (0x00726740):
+// Chains a 2-ns inline PartitionFilter onto PartitionManager::iterateObjectsInRange (0x007267E4)
+// so dead objects and objects whose ObjectTemplate does NOT listen to eventHash are rejected
+// INSIDE QuadTree traversal — eliminating heap vector growth, distance quicksort (sortMode=1), and 0x005A0060 misses!
+
+struct LuaListenerFilter {
+    virtual void* dtor(uint32_t) { return this; }
+    virtual bool apply(void* objPtr) {
+        g_nugEvtRawTested++;
+        if (!objPtr) return false;
+        uintptr_t obj = reinterpret_cast<uintptr_t>(objPtr);
+        if (*reinterpret_cast<const uint8_t*>(obj + 0x471) & 1u) return false; // dead (0x0072684A skips dead!)
+        uintptr_t evList = getObjLuaEventList(obj);
+        if (luaEventListHasHandler(evList, eventHash)) {
+            g_nugEvtPassed++;
+            return true;
+        }
+        if (clearCdd180OnReject) {
+            *reinterpret_cast<uint32_t*>(0x00CDD180u) = 0u;
+        }
+        return false;
+    }
+    virtual uint32_t getPlayerMask() { return 0xFFFFFFFFu; }
+    virtual bool wantSlot21() { return false; }
+
+    void*    next;                // +0x04 (matches PartitionFilter::m_next!)
+    uint32_t eventHash;           // +0x08
+    bool     clearCdd180OnReject; // +0x0C
+};
+static_assert(offsetof(LuaListenerFilter, next) == 4, "LuaListenerFilter::next must be at +0x04");
+
+void* __fastcall Hook_Nugget726740_FindTpl(void* storePtr, void*, uint32_t nameHash) {
+    using FnOrig = void*(__thiscall*)(void*, uint32_t);
+    void* tpl = reinterpret_cast<FnOrig>(0x0056E900u)(storePtr, nameHash);
+    g_curNugget726740EvHash = tpl ? *reinterpret_cast<const uint32_t*>(tpl) : 0u;
+    return tpl;
+}
+
+void* __fastcall Hook_Nugget726740_Query(
+    void* pmPtr, void*,
+    void* outIter, const float* pos, float radius,
+    uint32_t distMode, void* filters, uint32_t sortMode)
+{
+    OptFuncScope _of(OF_NUGGET_EVT);
+    using FnOrig = void*(__thiscall*)(void*, void*, const float*, float, uint32_t, void*, uint32_t);
+    auto fnOrig = reinterpret_cast<FnOrig>(0x009977E0u);
+
+    uint32_t evHash = g_curNugget726740EvHash;
+    if (!g_multiCoreEnabled.load(std::memory_order_relaxed) || !pmPtr || !outIter || !filters || evHash == 0u) {
+        return fnOrig(pmPtr, outIter, pos, radius, distMode, filters, sortMode);
+    }
+
+    uintptr_t luaEng = *reinterpret_cast<const uintptr_t*>(0x00CDD17Cu);
+    if (!luaEng || *reinterpret_cast<const uintptr_t*>(luaEng + 0x24) == 0u ||
+        *reinterpret_cast<const int32_t*>(luaEng + 0x170) > 10) {
+        return fnOrig(pmPtr, outIter, pos, radius, distMode, filters, sortMode);
+    }
+
+    LuaListenerFilter lf{};
+    lf.eventHash = evHash;
+    bool cddZero = (*reinterpret_cast<const uint32_t*>(0x00CDD180u) == 0u);
+    uint64_t testedBefore = g_nugEvtRawTested;
+    uint64_t passedBefore = g_nugEvtPassed;
+
+    void* ret = nullptr;
+    if (cddZero) {
+        // Put LuaListenerFilter FIRST: rejects trees/props/non-listeners in 2 insns BEFORE PartitionFilterRelationship!
+        lf.next = filters;
+        lf.clearCdd180OnReject = false;
+        ret = fnOrig(pmPtr, outIter, pos, radius, distMode, &lf, sortMode);
+    } else {
+        // Rare nested Lua yield case: put LuaListenerFilter AFTER filters so 0x00CDD180 is cleared iff pfr passed!
+        uintptr_t tail = reinterpret_cast<uintptr_t>(filters);
+        while (*reinterpret_cast<const uintptr_t*>(tail + 0x04) != 0u) {
+            tail = *reinterpret_cast<const uintptr_t*>(tail + 0x04);
+        }
+        lf.next = nullptr;
+        lf.clearCdd180OnReject = true;
+        *reinterpret_cast<uintptr_t*>(tail + 0x04) = reinterpret_cast<uintptr_t>(&lf);
+        ret = fnOrig(pmPtr, outIter, pos, radius, distMode, filters, sortMode);
+        *reinterpret_cast<uintptr_t*>(tail + 0x04) = 0u;
+    }
+
+    uint64_t nTested = g_nugEvtRawTested - testedBefore;
+    uint64_t nPassed = g_nugEvtPassed - passedBefore;
+    if (nTested > nPassed) {
+        addOptFuncFastHit(OF_NUGGET_EVT);
+    }
+
+    if (g_verifyEnabled) {
+        QtIterVec* vanIv = nullptr;
+        fnOrig(pmPtr, &vanIv, pos, radius, distMode, filters, sortMode);
+        g_verifyChecks++;
+        g_verifyNugEvtChk++;
+        QtIterVec* optIv = *reinterpret_cast<QtIterVec**>(outIter);
+        size_t optCnt = (optIv && optIv->end >= optIv->begin) ? ((optIv->end - optIv->begin) >> 3) : 0u;
+        size_t vanPassCnt = 0u;
+        bool diff = false;
+        if (vanIv && vanIv->end > vanIv->begin) {
+            const uintptr_t* vp = reinterpret_cast<const uintptr_t*>(vanIv->begin);
+            size_t vn = (vanIv->end - vanIv->begin) >> 3;
+            const uintptr_t* op = optIv ? reinterpret_cast<const uintptr_t*>(optIv->begin) : nullptr;
+            for (size_t i = 0; i < vn; ++i) {
+                uintptr_t obj = vp[i * 2];
+                if (!obj || (*reinterpret_cast<const uint8_t*>(obj + 0x471) & 1u)) continue;
+                uintptr_t evList = getObjLuaEventList(obj);
+                if (!evList) continue;
+                uint8_t fl = 0;
+                uintptr_t ss = reinterpret_cast<uintptr_t(__thiscall*)(void*, uint32_t, uint8_t*)>(0x0059FF80u)(
+                    reinterpret_cast<void*>(evList), evHash, &fl);
+                const char* sd = ss ? *reinterpret_cast<const char* const*>(ss) : nullptr;
+                if (!sd || *reinterpret_cast<const uint16_t*>(sd - 4) == 0u) continue;
+                if (vanPassCnt >= optCnt || !op || op[vanPassCnt * 2] != obj) {
+                    diff = true;
+                }
+                vanPassCnt++;
+            }
+        }
+        if (vanPassCnt != optCnt) diff = true;
+        if (diff) {
+            g_verifyMismatches++;
+            if (g_verifyMismatchLogs < 20 && g_logFile) {
+                g_verifyMismatchLogs++;
+                fprintf(g_logFile, "[VERIFY-MISMATCH] NuggetEvt_726740 evHash=0x%08X optCnt=%u vanPass=%u\n",
+                        evHash, static_cast<unsigned>(optCnt), static_cast<unsigned>(vanPassCnt));
+                fflush(g_logFile);
+            }
+        }
+        if (vanIv) {
+            auto fnFree = reinterpret_cast<void(__cdecl*)(void*)>(0x00416830u);
+            if (vanIv->begin) fnFree(reinterpret_cast<void*>(vanIv->begin));
+            fnFree(vanIv);
+        }
+    }
+
+    return ret;
+}
+
+// X-Ray-only Logic.P1 sub-call profiler (exposes Corona's 7.95% Logic.P1!)
+enum P1SubId { P1_4E91F0 = 0, P1_4EEC90, P1_4DF4A0, P1_4F23E0, P1_VCE2FD0, P1_VCD8CF4, P1_VCD8D10, P1_VGL194, P1_COUNT };
+static const char* const kP1SubNames[P1_COUNT] = { "4E91F0", "4EEC90", "4DF4A0", "Cmd4F23E0", "CE2FD0", "CD8CF4", "CD8D10", "GL+194" };
+uint64_t g_p1SubCycles[P1_COUNT]{};
+uint32_t g_p1SubCalls[P1_COUNT]{};
+uintptr_t g_p1SubFns[4]{};
+
+// X-Ray-only Direction A: PathfindSystem::update internal breakdown (6A8AB0 / Async / Q1 / Q2 / A* Solve / Cleanup)
+enum PfSubId { PF_6A8AB0 = 0, PF_ASYNC, PF_Q1, PF_Q2, PF_SOLVE, PF_CLEANUP, PF_COUNT };
+static const char* const kPfSubNames[PF_COUNT] = { "Grid6A8AB0", "Async6B4160", "Q1_70D950", "Q2_6B1F50", "AStar69B5E0", "Clean69B6B0" };
+uint64_t g_pfSubCycles[PF_COUNT]{};
+uint64_t g_pfSubMax[PF_COUNT]{};
+uint32_t g_pfSubCalls[PF_COUNT]{};
+
+template<PfSubId Id, uintptr_t FnAddr>
+void __fastcall Hook_PfVoid_XRay(void* self, void*) {
+    uint64_t c0 = rdtscNow();
+    reinterpret_cast<void(__thiscall*)(void*)>(FnAddr)(self);
+    uint64_t dt = rdtscNow() - c0;
+    g_pfSubCycles[Id] += dt;
+    if (dt > g_pfSubMax[Id]) g_pfSubMax[Id] = dt;
+    g_pfSubCalls[Id]++;
+}
+
+uint8_t __fastcall Hook_PfSolve_XRay(void* self, void*) {
+    uint64_t c0 = rdtscNow();
+    uint8_t r = reinterpret_cast<uint8_t(__thiscall*)(void*)>(0x0069B5E0u)(self);
+    uint64_t dt = rdtscNow() - c0;
+    g_pfSubCycles[PF_SOLVE] += dt;
+    if (dt > g_pfSubMax[PF_SOLVE]) g_pfSubMax[PF_SOLVE] = dt;
+    g_pfSubCalls[PF_SOLVE]++;
+    return r;
+}
+
+// X-Ray-only Direction B: Lua 4.0.1 VM / C++ Marshaling (56E7F0) / GC (4093F0) / Bytecode (4077C0) / Top C-Bindings (403C53)
+uint64_t g_luaPushObjCycles = 0, g_luaPushObjMax = 0; uint32_t g_luaPushObjCalls = 0;
+uint64_t g_luaCall5ACycles  = 0, g_luaCall5AMax  = 0; uint32_t g_luaCall5ACalls  = 0;
+uint64_t g_luaGcChkCycles   = 0, g_luaGcRunCycles = 0, g_luaGcRunMax = 0;
+uint32_t g_luaGcChkCalls    = 0, g_luaGcRunCalls  = 0;
+uint64_t g_luaVmExclCycles  = 0, g_luaVmMax       = 0; uint32_t g_luaVmCalls      = 0;
+uint64_t g_luaCExclTotal    = 0; uint32_t g_luaCTotalCalls = 0;
+
+constexpr uint32_t MAX_LUA_C_STATS = 128u;
+struct LuaCFnStat {
+    uintptr_t fn;
+    uint32_t  calls;
+    uint64_t  exclCycles;
+    uint64_t  maxCycles;
+};
+LuaCFnStat g_luaCStats[MAX_LUA_C_STATS]{};
+uint32_t   g_luaCCount = 0;
+
+constexpr int MAX_LUA_DEPTH = 32;
+uint64_t g_luaChildCycles[MAX_LUA_DEPTH]{};
+int      g_luaDepth = 0;
+
+void __fastcall Hook_LuaPushObj_XRay(void* self, void*, void* L, void* obj) {
+    uint64_t c0 = rdtscNow();
+    reinterpret_cast<void(__thiscall*)(void*, void*, void*)>(0x0056E7F0u)(self, L, obj);
+    uint64_t dt = rdtscNow() - c0;
+    g_luaPushObjCycles += dt;
+    if (dt > g_luaPushObjMax) g_luaPushObjMax = dt;
+    g_luaPushObjCalls++;
+}
+
+int __cdecl Hook_LuaCallFrom5A_XRay(void* L, int nargs, int nresults) {
+    uint64_t c0 = rdtscNow();
+    int r = reinterpret_cast<int(__cdecl*)(void*, int, int)>(0x00403E30u)(L, nargs, nresults);
+    uint64_t dt = rdtscNow() - c0;
+    g_luaCall5ACycles += dt;
+    if (dt > g_luaCall5AMax) g_luaCall5AMax = dt;
+    g_luaCall5ACalls++;
+    return r;
+}
+
+void __cdecl Hook_LuaCheckGC_XRay(void* L) {
+    uint32_t nblocks = L ? *reinterpret_cast<const uint32_t*>(reinterpret_cast<uintptr_t>(L) + 0x60) : 0u;
+    uint32_t thresh  = L ? *reinterpret_cast<const uint32_t*>(reinterpret_cast<uintptr_t>(L) + 0x5C) : 1u;
+    bool willRun = (L != nullptr) && (nblocks >= thresh);
+    uint64_t c0 = rdtscNow();
+    reinterpret_cast<void(__cdecl*)(void*)>(0x00409470u)(L);
+    uint64_t dt = rdtscNow() - c0;
+    g_luaGcChkCycles += dt;
+    g_luaGcChkCalls++;
+    if (willRun) {
+        g_luaGcRunCycles += dt;
+        if (dt > g_luaGcRunMax) g_luaGcRunMax = dt;
+        g_luaGcRunCalls++;
+    }
+    if (g_luaDepth > 0 && g_luaDepth <= MAX_LUA_DEPTH) {
+        g_luaChildCycles[g_luaDepth - 1] += dt;
+    }
+}
+
+void* __cdecl Hook_LuaVExecute_XRay(void* L, void* cl, void* base) {
+    int d = g_luaDepth++;
+    if (d < MAX_LUA_DEPTH) g_luaChildCycles[d] = 0;
+    uint64_t c0 = rdtscNow();
+    void* ret = reinterpret_cast<void*(__cdecl*)(void*, void*, void*)>(0x004077C0u)(L, cl, base);
+    uint64_t dt = rdtscNow() - c0;
+    g_luaDepth = d;
+    uint64_t child = (d < MAX_LUA_DEPTH) ? g_luaChildCycles[d] : 0;
+    uint64_t excl  = (dt > child) ? (dt - child) : 0;
+    g_luaVmExclCycles += excl;
+    if (excl > g_luaVmMax) g_luaVmMax = excl;
+    g_luaVmCalls++;
+    if (d > 0 && d <= MAX_LUA_DEPTH) g_luaChildCycles[d - 1] += dt;
+    return ret;
+}
+
+int __fastcall Hook_LuaCallC_XRay(void* fnPtr, void* L) {
+    int d = g_luaDepth++;
+    if (d < MAX_LUA_DEPTH) g_luaChildCycles[d] = 0;
+    uint64_t c0 = rdtscNow();
+    int nres = reinterpret_cast<int(__cdecl*)(void*)>(fnPtr)(L);
+    uint64_t dt = rdtscNow() - c0;
+    g_luaDepth = d;
+    uint64_t child = (d < MAX_LUA_DEPTH) ? g_luaChildCycles[d] : 0;
+    uint64_t excl  = (dt > child) ? (dt - child) : 0;
+    g_luaCExclTotal += excl;
+    g_luaCTotalCalls++;
+    uintptr_t fp = reinterpret_cast<uintptr_t>(fnPtr);
+    bool found = false;
+    for (uint32_t i = 0; i < g_luaCCount; ++i) {
+        if (g_luaCStats[i].fn == fp) {
+            g_luaCStats[i].calls++;
+            g_luaCStats[i].exclCycles += excl;
+            if (excl > g_luaCStats[i].maxCycles) g_luaCStats[i].maxCycles = excl;
+            found = true;
+            break;
+        }
+    }
+    if (!found && g_luaCCount < MAX_LUA_C_STATS) {
+        g_luaCStats[g_luaCCount++] = { fp, 1u, excl, excl };
+    }
+    if (d > 0 && d <= MAX_LUA_DEPTH) g_luaChildCycles[d - 1] += dt;
+    return nres << 4;
+}
+
+// X-Ray-only State::checkTransitions condition callback profiler (0x00601635, ALL state machines!)
+constexpr uint32_t MAX_COND_STATS = 128;
+struct StateCondStat {
+    uintptr_t fn;
+    uint32_t  calls;
+    uint32_t  trueCnt;
+    uint64_t  cycles;
+};
+StateCondStat g_stateCondStats[MAX_COND_STATS]{};
+uint32_t      g_stateCondCount = 0;
+
+uint8_t __fastcall Hook_StateCond_XRay(void* fn, void*, void* state, void* userData) {
+    uint64_t c0 = rdtscNow();
+    uint8_t r = reinterpret_cast<uint8_t(__cdecl*)(void*, void*)>(fn)(state, userData);
+    uint64_t dt = rdtscNow() - c0;
+    uintptr_t f = reinterpret_cast<uintptr_t>(fn);
+    for (uint32_t i = 0; i < g_stateCondCount; ++i) {
+        if (g_stateCondStats[i].fn == f) {
+            g_stateCondStats[i].calls++;
+            if (r) g_stateCondStats[i].trueCnt++;
+            g_stateCondStats[i].cycles += dt;
+            return r;
+        }
+    }
+    if (g_stateCondCount < MAX_COND_STATS) {
+        g_stateCondStats[g_stateCondCount++] = StateCondStat{f, 1u, r ? 1u : 0u, dt};
+    }
+    return r;
+}
+
+void __fastcall Hook_P1_4E91F0_XRay(void* self, void*) {
+    uint64_t c0 = rdtscNow();
+    reinterpret_cast<void(__thiscall*)(void*)>(0x004E91F0u)(self);
+    g_p1SubCycles[P1_4E91F0] += rdtscNow() - c0; g_p1SubCalls[P1_4E91F0]++;
+}
+void __fastcall Hook_P1_4EEC90_XRay(void* self, void*) {
+    uint64_t c0 = rdtscNow();
+    reinterpret_cast<void(__thiscall*)(void*)>(0x004EEC90u)(self);
+    g_p1SubCycles[P1_4EEC90] += rdtscNow() - c0; g_p1SubCalls[P1_4EEC90]++;
+}
+void __fastcall Hook_P1_4DF4A0_XRay(void* self, void*) {
+    uint64_t c0 = rdtscNow();
+    reinterpret_cast<void(__thiscall*)(void*)>(0x004DF4A0u)(self);
+    g_p1SubCycles[P1_4DF4A0] += rdtscNow() - c0; g_p1SubCalls[P1_4DF4A0]++;
+}
+void __fastcall Hook_P1_4F23E0_XRay(void* self, void*, void* msg, uint32_t flag) {
+    uint64_t c0 = rdtscNow();
+    reinterpret_cast<void(__thiscall*)(void*, void*, uint32_t)>(0x004F23E0u)(self, msg, flag);
+    g_p1SubCycles[P1_4F23E0] += rdtscNow() - c0; g_p1SubCalls[P1_4F23E0]++;
+}
+template<int SubIdx>
+void __fastcall Hook_P1_Vfn14_XRay(void* self, void*) {
+    uintptr_t fn = *reinterpret_cast<const uintptr_t*>(*reinterpret_cast<const uintptr_t*>(self) + 0x14);
+    g_p1SubFns[SubIdx - P1_VCE2FD0] = fn;
+    uint64_t c0 = rdtscNow();
+    reinterpret_cast<void(__thiscall*)(void*)>(fn)(self);
+    g_p1SubCycles[SubIdx] += rdtscNow() - c0; g_p1SubCalls[SubIdx]++;
+}
+
+inline void recordStateStat(AiStateStat* arr, uint32_t& cnt, uintptr_t vt, uint32_t id, uint64_t dt) {
+    for (uint32_t i = 0; i < cnt; ++i) {
+        if (arr[i].vtable == vt && arr[i].stateId == id) {
+            arr[i].calls++;
+            arr[i].cycles += dt;
+            return;
+        }
+    }
+    if (cnt < MAX_AISTATE_STATS) {
+        arr[cnt++] = AiStateStat{vt, id, 1u, dt};
+    }
+}
+
+inline void recordNuggetStat(uintptr_t vt, uintptr_t fn, uint64_t dt) {
+    for (uint32_t i = 0; i < g_nuggetStatCount; ++i) {
+        if (g_nuggetStats[i].vtable == vt && g_nuggetStats[i].fn == fn) {
+            g_nuggetStats[i].calls++;
+            g_nuggetStats[i].cycles += dt;
+            if (dt > g_nuggetStats[i].maxCycles) g_nuggetStats[i].maxCycles = dt;
+            return;
+        }
+    }
+    if (g_nuggetStatCount < MAX_NUGGET_STATS) {
+        g_nuggetStats[g_nuggetStatCount++] = NuggetVtableStat{vt, fn, 1u, dt, dt};
+    }
+}
+
+void __fastcall Hook_NuggetPos_XRay(void* nugget, void*, void* info) {
+    uintptr_t vt = *reinterpret_cast<uintptr_t*>(nugget);
+    uintptr_t fn = *reinterpret_cast<uintptr_t*>(vt + 0x20);
+    uint64_t c0 = rdtscNow();
+    reinterpret_cast<void(__thiscall*)(void*, void*)>(fn)(nugget, info);
+    recordNuggetStat(vt, fn, rdtscNow() - c0);
+}
+
+void __fastcall Hook_NuggetObj_XRay(void* nugget, void*, void* info) {
+    uintptr_t vt = *reinterpret_cast<uintptr_t*>(nugget);
+    uintptr_t fn = *reinterpret_cast<uintptr_t*>(vt + 0x1C);
+    uint64_t c0 = rdtscNow();
+    reinterpret_cast<void(__thiscall*)(void*, void*)>(fn)(nugget, info);
+    recordNuggetStat(vt, fn, rdtscNow() - c0);
+}
+
+void __fastcall Hook_7A9_6EF5A0_XRay(void* self, void*) {
+    uint64_t c0 = rdtscNow();
+    reinterpret_cast<void(__thiscall*)(void*)>(0x006EF5A0u)(self);
+    g_aiuCycles[AIU_7A9_6EF5A0] += rdtscNow() - c0; g_aiuCalls[AIU_7A9_6EF5A0]++;
+}
+int __fastcall Hook_7A9_SMUpd_XRay(void* sm, void*) {
+    uintptr_t vt = *reinterpret_cast<uintptr_t*>(sm);
+    uintptr_t fn = *reinterpret_cast<uintptr_t*>(vt + 0x10);
+    uintptr_t curSt = *reinterpret_cast<uintptr_t*>(reinterpret_cast<uintptr_t>(sm) + 4);
+    uintptr_t stVt  = curSt ? *reinterpret_cast<uintptr_t*>(curSt) : 0;
+    uint32_t  stId  = curSt ? *reinterpret_cast<uint32_t*>(curSt + 4) : 0xFFFFFFFFu;
+    uintptr_t subVt = 0;
+    uint32_t  subId = 0xFFFFFFFFu;
+    uintptr_t l3Vt  = 0;
+    uint32_t  l3Id  = 0xFFFFFFFFu;
+    if (curSt && (stVt == 0x00C54850u || stVt == 0x00C540E8u)) {
+        uintptr_t subSM = *reinterpret_cast<uintptr_t*>(curSt + 0x20);
+        uintptr_t subSt = subSM ? *reinterpret_cast<uintptr_t*>(subSM + 4) : 0;
+        if (subSt) {
+            subVt = *reinterpret_cast<uintptr_t*>(subSt);
+            subId = *reinterpret_cast<uint32_t*>(subSt + 4);
+            if (subVt == 0x00C55598u || subVt == 0x00C541C8u) {
+                uintptr_t l3SM = *reinterpret_cast<uintptr_t*>(subSt + 0x20);
+                uintptr_t l3St = l3SM ? *reinterpret_cast<uintptr_t*>(l3SM + 4) : 0;
+                if (l3St) {
+                    l3Vt = *reinterpret_cast<uintptr_t*>(l3St);
+                    l3Id = *reinterpret_cast<uint32_t*>(l3St + 4);
+                }
+            }
+        }
+    }
+    uint64_t c0 = rdtscNow();
+    int r = reinterpret_cast<int(__thiscall*)(void*)>(fn)(sm);
+    uint64_t dt = rdtscNow() - c0;
+    g_aiuCycles[AIU_7A9_SMUPD] += dt; g_aiuCalls[AIU_7A9_SMUPD]++;
+    recordStateStat(g_aiStateStats, g_aiStateStatCount, stVt, stId, dt);
+    if (subVt) recordStateStat(g_aiSubStateStats, g_aiSubStateStatCount, subVt, subId, dt);
+    if (l3Vt)  recordStateStat(g_aiL3StateStats,  g_aiL3StateStatCount,  l3Vt,  l3Id,  dt);
+    return r;
+}
+int __fastcall Hook_7A9_Vfn2A0_XRay(void* ai, void*) {
+    uintptr_t vt = *reinterpret_cast<uintptr_t*>(ai);
+    uintptr_t fn = *reinterpret_cast<uintptr_t*>(vt + 0x2A0);
+    uint64_t c0 = rdtscNow();
+    int r = reinterpret_cast<int(__thiscall*)(void*)>(fn)(ai);
+    g_aiuCycles[AIU_7A9_VFN2A0] += rdtscNow() - c0; g_aiuCalls[AIU_7A9_VFN2A0]++;
+    return r;
+}
+void __fastcall Hook_WS_838150_XRay(void* self, void*) {
+    uintptr_t tSM = *reinterpret_cast<uintptr_t*>(reinterpret_cast<uintptr_t>(self) + 0x60);
+    uintptr_t tSt = tSM ? *reinterpret_cast<uintptr_t*>(tSM + 4) : 0;
+    uintptr_t tVt = tSt ? *reinterpret_cast<uintptr_t*>(tSt) : 0;
+    uint32_t  tId = tSt ? *reinterpret_cast<uint32_t*>(tSt + 4) : 0xFFFFFFFFu;
+    uint64_t c0 = rdtscNow();
+    reinterpret_cast<void(__thiscall*)(void*)>(0x00838150u)(self);
+    uint64_t dt = rdtscNow() - c0;
+    g_aiuCycles[AIU_WS_838150] += dt; g_aiuCalls[AIU_WS_838150]++;
+    recordStateStat(g_turretStateStats, g_turretStateStatCount, tVt, tId, dt);
+}
+uint8_t __fastcall Hook_WS_7768A0_XRay(void* self, void*) {
+    uint64_t c0 = rdtscNow();
+    uint8_t r = reinterpret_cast<uint8_t(__thiscall*)(void*)>(0x007768A0u)(self);
+    g_aiuCycles[AIU_WS_7768A0] += rdtscNow() - c0; g_aiuCalls[AIU_WS_7768A0]++;
+    return r;
+}
+uint8_t __fastcall Hook_WS_75A070_XRay(void* self, void*) {
+    uint64_t c0 = rdtscNow();
+    uint8_t r = reinterpret_cast<uint8_t(__thiscall*)(void*)>(0x0075A070u)(self);
+    g_aiuCycles[AIU_WS_75A070] += rdtscNow() - c0; g_aiuCalls[AIU_WS_75A070]++;
+    return r;
+}
+void __fastcall Hook_WS_79B8D0_XRay(void* self, void*) {
+    uint64_t c0 = rdtscNow();
+    reinterpret_cast<void(__thiscall*)(void*)>(0x0079B8D0u)(self);
+    g_aiuCycles[AIU_WS_79B8D0] += rdtscNow() - c0; g_aiuCalls[AIU_WS_79B8D0]++;
+}
+void* __fastcall Hook_WS_78B5F0_XRay(void* self, void*) {
+    uint64_t c0 = rdtscNow();
+    void* r = reinterpret_cast<void*(__thiscall*)(void*)>(0x0078B5F0u)(self);
+    g_aiuCycles[AIU_WS_78B5F0] += rdtscNow() - c0; g_aiuCalls[AIU_WS_78B5F0]++;
+    return r;
+}
+uint8_t __fastcall Hook_WS_759DF0_XRay(void* self, void*, void* weap) {
+    uint64_t c0 = rdtscNow();
+    uint8_t r = reinterpret_cast<uint8_t(__thiscall*)(void*, void*)>(0x00759DF0u)(self, weap);
+    g_aiuCycles[AIU_WS_759DF0] += rdtscNow() - c0; g_aiuCalls[AIU_WS_759DF0]++;
+    return r;
+}
+
 void __fastcall Hook_AIUpd_70CAC0(void* self, void*) {
     OptFuncScope _of(OF_SQUAD_OPT);
     if (!g_multiCoreEnabled.load(std::memory_order_relaxed)) {
@@ -4464,8 +5383,167 @@ void flushProfilerReport(int64_t nowQpc, uint64_t nowRdtsc) {
                     static_cast<unsigned>(g_wsTailVt), static_cast<unsigned>(g_wsTailFn), g_wsTailCalls, tMs, (tMs / windowMs) * 100.0);
             g_wsLoopQpc = 0; g_wsTailQpc = 0; g_wsLoopCalls = 0; g_wsTailCalls = 0;
         }
+        if (g_xrayEnabled && g_nuggetStatCount > 0 && g_rdtscToMs > 0.0) {
+            NuggetVtableStat* sorted[MAX_NUGGET_STATS];
+            uint64_t totCyc = 0;
+            for (uint32_t i = 0; i < g_nuggetStatCount; ++i) {
+                sorted[i] = &g_nuggetStats[i];
+                totCyc += g_nuggetStats[i].cycles;
+            }
+            std::sort(sorted, sorted + g_nuggetStatCount, [](const NuggetVtableStat* a, const NuggetVtableStat* b) {
+                return a->cycles > b->cycles;
+            });
+            double totMs = totCyc * g_rdtscToMs;
+            fprintf(g_logFile, "Nugget-XRay Top-5 (total=%.2f%% Wall, %u classes):\n",
+                    (totMs / windowMs) * 100.0, g_nuggetStatCount);
+            uint32_t show = g_nuggetStatCount < 5u ? g_nuggetStatCount : 5u;
+            for (uint32_t k = 0; k < show; ++k) {
+                const NuggetVtableStat* ns = sorted[k];
+                double ms = ns->cycles * g_rdtscToMs;
+                double avgUs = ns->calls ? ((ms * 1000.0) / ns->calls) : 0.0;
+                double maxMs = ns->maxCycles * g_rdtscToMs;
+                fprintf(g_logFile, "  N#%02u vt=0x%08X fn=0x%08X calls=%7u avg=%6.1fus max=%6.2fms %5.2f%%\n",
+                        k + 1, static_cast<unsigned>(ns->vtable), static_cast<unsigned>(ns->fn),
+                        ns->calls, avgUs, maxMs, (ms / windowMs) * 100.0);
+            }
+            g_nuggetStatCount = 0;
+        }
+        if (g_xrayEnabled && g_rdtscToMs > 0.0) {
+            auto printStateTop = [&](const char* label, AiStateStat* arr, uint32_t& cnt) {
+                if (cnt == 0) return;
+                AiStateStat* sorted[MAX_AISTATE_STATS];
+                for (uint32_t i = 0; i < cnt; ++i) sorted[i] = &arr[i];
+                std::sort(sorted, sorted + cnt, [](const AiStateStat* a, const AiStateStat* b) {
+                    return a->cycles > b->cycles;
+                });
+                fprintf(g_logFile, "%s (%u states): ", label, cnt);
+                uint32_t show = cnt < 5u ? cnt : 5u;
+                for (uint32_t k = 0; k < show; ++k) {
+                    double ms = sorted[k]->cycles * g_rdtscToMs;
+                    fprintf(g_logFile, "[id=%u vt=0x%08X n=%u %.2f%%(%.1fus)] ",
+                            sorted[k]->stateId, static_cast<unsigned>(sorted[k]->vtable),
+                            sorted[k]->calls, (ms / windowMs) * 100.0,
+                            sorted[k]->calls ? (ms * 1000.0 / sorted[k]->calls) : 0.0);
+                }
+                fprintf(g_logFile, "\n");
+                cnt = 0;
+            };
+            printStateTop("AIState-XRay Top-5", g_aiStateStats, g_aiStateStatCount);
+            printStateTop("AIState33-Sub Top-5", g_aiSubStateStats, g_aiSubStateStatCount);
+            printStateTop("AIState33-L3 Top-5", g_aiL3StateStats, g_aiL3StateStatCount);
+            printStateTop("TurretState Top-5", g_turretStateStats, g_turretStateStatCount);
+            if (g_thSubCalls[TH_835610] > 0 || g_thSubCalls[TH_TURRET_837E90] > 0) {
+                fprintf(g_logFile, "TgtH-XRay: ");
+                for (int k = 0; k < TH_COUNT; ++k) {
+                    if (g_thSubCalls[k] == 0) continue;
+                    double ms = g_thSubCycles[k] * g_rdtscToMs;
+                    fprintf(g_logFile, "%s=%.2f%%(%.1fus/%u) ", kThSubNames[k], (ms / windowMs) * 100.0,
+                            (ms * 1000.0) / g_thSubCalls[k], g_thSubCalls[k]);
+                    g_thSubCycles[k] = 0; g_thSubCalls[k] = 0;
+                }
+                fprintf(g_logFile, "\n");
+            }
+            if (g_stateCondCount > 0) {
+                StateCondStat* sorted[MAX_COND_STATS];
+                uint64_t totCyc = 0;
+                for (uint32_t i = 0; i < g_stateCondCount; ++i) {
+                    sorted[i] = &g_stateCondStats[i];
+                    totCyc += g_stateCondStats[i].cycles;
+                }
+                std::sort(sorted, sorted + g_stateCondCount, [](const StateCondStat* a, const StateCondStat* b) {
+                    return a->cycles > b->cycles;
+                });
+                fprintf(g_logFile, "StateCond Top-8 (tot=%.2f%% Wall, %u fns):\n", (totCyc * g_rdtscToMs / windowMs) * 100.0, g_stateCondCount);
+                uint32_t show = g_stateCondCount < 8u ? g_stateCondCount : 8u;
+                for (uint32_t k = 0; k < show; ++k) {
+                    double ms = sorted[k]->cycles * g_rdtscToMs;
+                    fprintf(g_logFile, "  C#%02u fn=0x%08X calls=%7u true=%6u avg=%5.2fus %5.2f%%\n",
+                            k + 1, static_cast<unsigned>(sorted[k]->fn), sorted[k]->calls, sorted[k]->trueCnt,
+                            sorted[k]->calls ? (ms * 1000.0 / sorted[k]->calls) : 0.0, (ms / windowMs) * 100.0);
+                }
+                g_stateCondCount = 0;
+            }
+            bool anyP1 = false;
+            for (int k = 0; k < P1_COUNT; ++k) if (g_p1SubCalls[k] > 0) anyP1 = true;
+            if (anyP1) {
+                fprintf(g_logFile, "LogicP1-XRay: ");
+                for (int k = 0; k < P1_COUNT; ++k) {
+                    double ms = g_p1SubCycles[k] * g_rdtscToMs;
+                    if (k >= P1_VCE2FD0) {
+                        fprintf(g_logFile, "%s(0x%08X)=%.2f%%(%.2fms/%u) ", kP1SubNames[k],
+                                static_cast<unsigned>(g_p1SubFns[k - P1_VCE2FD0]), (ms / windowMs) * 100.0, ms, g_p1SubCalls[k]);
+                    } else {
+                        fprintf(g_logFile, "%s=%.2f%%(%.2fms/%u) ", kP1SubNames[k], (ms / windowMs) * 100.0, ms, g_p1SubCalls[k]);
+                    }
+                    g_p1SubCycles[k] = 0; g_p1SubCalls[k] = 0;
+                }
+                fprintf(g_logFile, "\n");
+            }
+            bool anyPf = false;
+            for (int k = 0; k < PF_COUNT; ++k) if (g_pfSubCalls[k] > 0) anyPf = true;
+            if (anyPf) {
+                fprintf(g_logFile, "Pathfind-XRay: ");
+                for (int k = 0; k < PF_COUNT; ++k) {
+                    double ms = g_pfSubCycles[k] * g_rdtscToMs;
+                    double mx = g_pfSubMax[k] * g_rdtscToMs;
+                    fprintf(g_logFile, "%s=%.2f%%(%.2fms/%u,max=%.2f) ", kPfSubNames[k],
+                            (ms / windowMs) * 100.0, ms, g_pfSubCalls[k], mx);
+                    g_pfSubCycles[k] = 0; g_pfSubMax[k] = 0; g_pfSubCalls[k] = 0;
+                }
+                fprintf(g_logFile, "\n");
+            }
+            if (g_luaVmCalls > 0 || g_luaCall5ACalls > 0 || g_luaCTotalCalls > 0) {
+                double pushMs = g_luaPushObjCycles * g_rdtscToMs;
+                double c5aMs  = g_luaCall5ACycles  * g_rdtscToMs;
+                double gcMs   = g_luaGcRunCycles   * g_rdtscToMs;
+                double gcMx   = g_luaGcRunMax      * g_rdtscToMs;
+                double vmMs   = g_luaVmExclCycles  * g_rdtscToMs;
+                double cExMs  = g_luaCExclTotal    * g_rdtscToMs;
+                fprintf(g_logFile, "LuaVM-XRay: PushObj56E7F0=%.2f%%(%.2fms/%u) Call5A=%.2f%%(%.2fms/%u,max=%.2f) GC=%.2f%%(%.2fms/%u/%u,max=%.2f) BytecodeExcl=%.2f%%(%.2fms/%u) CBindExcl=%.2f%%(%.2fms/%u)\n",
+                        (pushMs / windowMs) * 100.0, pushMs, g_luaPushObjCalls,
+                        (c5aMs  / windowMs) * 100.0, c5aMs,  g_luaCall5ACalls, g_luaCall5AMax * g_rdtscToMs,
+                        (gcMs   / windowMs) * 100.0, gcMs,   g_luaGcRunCalls,  g_luaGcChkCalls, gcMx,
+                        (vmMs   / windowMs) * 100.0, vmMs,   g_luaVmCalls,
+                        (cExMs  / windowMs) * 100.0, cExMs,  g_luaCTotalCalls);
+                if (g_luaCCount > 0) {
+                    LuaCFnStat* sorted[MAX_LUA_C_STATS];
+                    for (uint32_t i = 0; i < g_luaCCount; ++i) sorted[i] = &g_luaCStats[i];
+                    std::sort(sorted, sorted + g_luaCCount, [](const LuaCFnStat* a, const LuaCFnStat* b) {
+                        return a->exclCycles > b->exclCycles;
+                    });
+                    uint32_t show = g_luaCCount < 10u ? g_luaCCount : 10u;
+                    fprintf(g_logFile, "LuaCBind Top-%u (%u fns):\n", show, g_luaCCount);
+                    for (uint32_t k = 0; k < show; ++k) {
+                        double ms = sorted[k]->exclCycles * g_rdtscToMs;
+                        double mx = sorted[k]->maxCycles  * g_rdtscToMs;
+                        char modName[64] = "unknown";
+                        uintptr_t rva = sorted[k]->fn;
+                        HMODULE hm = nullptr;
+                        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                               reinterpret_cast<LPCSTR>(sorted[k]->fn), &hm) && hm) {
+                            char pathBuf[MAX_PATH]{};
+                            if (GetModuleFileNameA(hm, pathBuf, MAX_PATH) > 0) {
+                                const char* slash = std::strrchr(pathBuf, '\\');
+                                strncpy_s(modName, sizeof(modName), slash ? (slash + 1) : pathBuf, _TRUNCATE);
+                            }
+                            rva = sorted[k]->fn - reinterpret_cast<uintptr_t>(hm);
+                        }
+                        fprintf(g_logFile, "  L#%02u %-18s+0x%06X (0x%08X) calls=%6u avg=%6.2fus max=%5.2fms %5.2f%%\n",
+                                k + 1, modName, static_cast<unsigned>(rva), static_cast<unsigned>(sorted[k]->fn),
+                                sorted[k]->calls, sorted[k]->calls ? (ms * 1000.0 / sorted[k]->calls) : 0.0,
+                                mx, (ms / windowMs) * 100.0);
+                    }
+                }
+                g_luaPushObjCycles = 0; g_luaPushObjMax = 0; g_luaPushObjCalls = 0;
+                g_luaCall5ACycles  = 0; g_luaCall5AMax  = 0; g_luaCall5ACalls  = 0;
+                g_luaGcChkCycles   = 0; g_luaGcRunCycles = 0; g_luaGcRunMax = 0;
+                g_luaGcChkCalls    = 0; g_luaGcRunCalls  = 0;
+                g_luaVmExclCycles  = 0; g_luaVmMax       = 0; g_luaVmCalls      = 0;
+                g_luaCExclTotal    = 0; g_luaCTotalCalls = 0; g_luaCCount = 0;
+            }
+        }
         if (g_verifyEnabled) {
-            fprintf(g_logFile, "[VERIFY] TotalChecks=%llu | Mismatches=%llu | Benign470=%llu | (AiSkip=%llu, Dir786=%llu, Crush=%llu, Squad=%llu, Team=%llu, Stage1=%llu, P690680=%llu, P69C160=%llu, StratTgt=%llu, BldScore=%llu, PwrAdv=%llu, HasObj=%llu, BldGrid=%llu)\n",
+            fprintf(g_logFile, "[VERIFY] TotalChecks=%llu | Mismatches=%llu | Benign470=%llu | (AiSkip=%llu, Dir786=%llu, Crush=%llu, Squad=%llu, Team=%llu, Stage1=%llu, P690680=%llu, P69C160=%llu, StratTgt=%llu, BldScore=%llu, PwrAdv=%llu, HasObj=%llu, BldGrid=%llu, FlagDiff=%llu, Locom=%llu, NugEvt=%llu)\n",
                     static_cast<unsigned long long>(g_verifyChecks),
                     static_cast<unsigned long long>(g_verifyMismatches),
                     static_cast<unsigned long long>(g_verifyBenign470),
@@ -4481,12 +5559,15 @@ void flushProfilerReport(int64_t nowQpc, uint64_t nowRdtsc) {
                     static_cast<unsigned long long>(g_verifyBldScoreChk),
                     static_cast<unsigned long long>(g_verifyPwrAdvChk),
                     static_cast<unsigned long long>(g_verifyHasObjChk),
-                    static_cast<unsigned long long>(g_verifyBldGridChk));
+                    static_cast<unsigned long long>(g_verifyBldGridChk),
+                    static_cast<unsigned long long>(g_verifyFlagDiffChk),
+                    static_cast<unsigned long long>(g_verifyLocomChk),
+                    static_cast<unsigned long long>(g_verifyNugEvtChk));
         }
 
         if (g_cumRdtscCycles > 0 && g_cumWallMs > 0.0) {
             double cumMsPerCyc = g_cumWallMs / static_cast<double>(g_cumRdtscCycles);
-            fprintf(g_logFile, "[OPT-REUSE] CompSnap=%llu/%llu Snap0F=%llu/%llu SkirmComp=%llu/%llu P69CHandoff=%llu BldGridCallers=(8848B2:%llu,8C2FF8:%llu,memo:%llu)\n",
+            fprintf(g_logFile, "[OPT-REUSE] CompSnap=%llu/%llu Snap0F=%llu/%llu SkirmComp=%llu/%llu P69CHandoff=%llu BldGridCallers=(8848B2:%llu,8C2FF8:%llu,memo:%llu) NugEvtFilter=(%llu/%llu)\n",
                     static_cast<unsigned long long>(g_reuseCompSnapHits),
                     static_cast<unsigned long long>(g_reuseCompSnapBuilds),
                     static_cast<unsigned long long>(g_reuse0FSnapHits),
@@ -4496,7 +5577,9 @@ void flushProfilerReport(int64_t nowQpc, uint64_t nowRdtsc) {
                     static_cast<unsigned long long>(g_reuse69CHandoffHits),
                     static_cast<unsigned long long>(g_reuseBgCaller8848B2),
                     static_cast<unsigned long long>(g_reuseBgCaller8C2FF8),
-                    static_cast<unsigned long long>(g_reuseBgMemoHitsCum));
+                    static_cast<unsigned long long>(g_reuseBgMemoHitsCum),
+                    static_cast<unsigned long long>(g_nugEvtPassed),
+                    static_cast<unsigned long long>(g_nugEvtRawTested));
             for (int k = 0; k < OF_COUNT; ++k) {
                 const OptFuncStat& c = g_optFuncCum[k];
                 double totMs = c.cycles * cumMsPerCyc;
@@ -4648,16 +5731,21 @@ inline void updateWindowTitleHud() {
     const char* f9 = g_affinityEnabled.load(std::memory_order_relaxed) ? "ON" : "OFF";
     if (g_autoAbvEnabled && g_abvState != ABV_IDLE) {
         const char* st = "WAIT";
-        if (g_abvState == ABV_WARMUP) st = "WARMUP";
-        else if (g_abvState == ABV_OFF) st = "1/3 F8=OFF";
-        else if (g_abvState == ABV_ON) st = "2/3 F8=ON";
-        else if (g_abvState == ABV_VERIFY) st = "3/3 VERIFY";
-        else if (g_abvState == ABV_DONE) st = "DONE!";
-        double el = (g_abvPhaseStartQpc > 0 && (g_abvState == ABV_OFF || g_abvState == ABV_ON || g_abvState == ABV_VERIFY))
+        uint32_t curTarget = g_autoAbvSec;
+        if (g_abvState == ABV_WARMUP) { st = "WARMUP"; curTarget = 4; }
+        else if (g_abvState == ABV_OFF_1) st = "1/6 OFF#1";
+        else if (g_abvState == ABV_ON_1)  st = "2/6 ON#1";
+        else if (g_abvState == ABV_OFF_2) st = "3/6 OFF#2";
+        else if (g_abvState == ABV_ON_2)  st = "4/6 ON#2";
+        else if (g_abvState == ABV_OFF_3) st = "5/6 OFF#3";
+        else if (g_abvState == ABV_VERIFY) st = "6/6 VERIFY";
+        else if (g_abvState == ABV_DONE)  st = "DONE!";
+        bool inTimed = (g_abvState >= ABV_OFF_1 && g_abvState <= ABV_VERIFY);
+        double el = (g_abvPhaseStartQpc > 0 && inTimed)
             ? ((qpcNow() - g_abvPhaseStartQpc) * g_qpcToMs / 1000.0) : 0.0;
-        if (g_abvState == ABV_OFF || g_abvState == ABV_ON || g_abvState == ABV_VERIFY) {
+        if (inTimed) {
             std::snprintf(buf, sizeof(buf), "RA3Revo [AUTO %s %.0f/%us] | F7:%s F8:%s | %.1f FPS",
-                          st, el, g_autoAbvSec, f7, f8, g_lastRenderFps);
+                          st, el, curTarget, f7, f8, g_lastRenderFps);
         } else {
             std::snprintf(buf, sizeof(buf), "RA3Revo [AUTO %s] | F7:%s F8:%s | %.1f FPS",
                           st, f7, f8, g_lastRenderFps);
@@ -4681,7 +5769,7 @@ static void dumpAutoAbvPhase(const char* phaseName, int64_t nowQpc, uint64_t now
     fprintf(g_logFile, "\n[AUTO-ABV-BEGIN] PHASE=%s\n", phaseName);
     fprintf(g_logFile, "[AUTO-ABV-SUMMARY] PHASE=%s SimFrames=%u AvgFPS=%.2f AvgSimHz=%.2f WallMs=%.1f FrameRange=%u..%u\n",
             phaseName, dSim, avgFps, avgSim, wallMs, g_abvPhaseStartFrm, curSimFrame);
-    fprintf(g_logFile, "[OPT-REUSE] CompSnap=%llu/%llu Snap0F=%llu/%llu SkirmComp=%llu/%llu P69CHandoff=%llu BldGridCallers=(8848B2:%llu,8C2FF8:%llu,memo:%llu)\n",
+    fprintf(g_logFile, "[OPT-REUSE] CompSnap=%llu/%llu Snap0F=%llu/%llu SkirmComp=%llu/%llu P69CHandoff=%llu BldGridCallers=(8848B2:%llu,8C2FF8:%llu,memo:%llu) NugEvtFilter=(%llu/%llu)\n",
             static_cast<unsigned long long>(g_reuseCompSnapHits),
             static_cast<unsigned long long>(g_reuseCompSnapBuilds),
             static_cast<unsigned long long>(g_reuse0FSnapHits),
@@ -4691,7 +5779,9 @@ static void dumpAutoAbvPhase(const char* phaseName, int64_t nowQpc, uint64_t now
             static_cast<unsigned long long>(g_reuse69CHandoffHits),
             static_cast<unsigned long long>(g_reuseBgCaller8848B2),
             static_cast<unsigned long long>(g_reuseBgCaller8C2FF8),
-            static_cast<unsigned long long>(g_reuseBgMemoHitsCum));
+            static_cast<unsigned long long>(g_reuseBgMemoHitsCum),
+            static_cast<unsigned long long>(g_nugEvtPassed),
+            static_cast<unsigned long long>(g_nugEvtRawTested));
     for (int k = 0; k < OF_COUNT; ++k) {
         const OptFuncStat& c = g_optFuncCum[k];
         double totMs = c.cycles * msPerCyc;
@@ -4704,7 +5794,7 @@ static void dumpAutoAbvPhase(const char* phaseName, int64_t nowQpc, uint64_t now
                 totMs, avgUs, maxMs);
     }
     if (g_verifyEnabled) {
-        fprintf(g_logFile, "[VERIFY] TotalChecks=%llu | Mismatches=%llu | Benign470=%llu | (AiSkip=%llu, Dir786=%llu, Crush=%llu, Squad=%llu, Team=%llu, Stage1=%llu, P690680=%llu, P69C160=%llu, StratTgt=%llu, BldScore=%llu, PwrAdv=%llu, HasObj=%llu, BldGrid=%llu)\n",
+        fprintf(g_logFile, "[VERIFY] TotalChecks=%llu | Mismatches=%llu | Benign470=%llu | (AiSkip=%llu, Dir786=%llu, Crush=%llu, Squad=%llu, Team=%llu, Stage1=%llu, P690680=%llu, P69C160=%llu, StratTgt=%llu, BldScore=%llu, PwrAdv=%llu, HasObj=%llu, BldGrid=%llu, FlagDiff=%llu, Locom=%llu, NugEvt=%llu)\n",
                 static_cast<unsigned long long>(g_verifyChecks),
                 static_cast<unsigned long long>(g_verifyMismatches),
                 static_cast<unsigned long long>(g_verifyBenign470),
@@ -4720,7 +5810,10 @@ static void dumpAutoAbvPhase(const char* phaseName, int64_t nowQpc, uint64_t now
                 static_cast<unsigned long long>(g_verifyBldScoreChk),
                 static_cast<unsigned long long>(g_verifyPwrAdvChk),
                 static_cast<unsigned long long>(g_verifyHasObjChk),
-                static_cast<unsigned long long>(g_verifyBldGridChk));
+                static_cast<unsigned long long>(g_verifyBldGridChk),
+                static_cast<unsigned long long>(g_verifyFlagDiffChk),
+                static_cast<unsigned long long>(g_verifyLocomChk),
+                static_cast<unsigned long long>(g_verifyNugEvtChk));
     }
     fprintf(g_logFile, "[AUTO-ABV-END] PHASE=%s\n\n", phaseName);
     fflush(g_logFile);
@@ -4733,7 +5826,86 @@ static void clearAllRuntimeCaches() {
     resetZoneCandCache();
     invalidateBuildGridTickCache();
     g_bgStaticGrid = 0;
+    clearPhase7ACaches();
     resetOptFuncCum();
+}
+
+static void accumAbvSlice(AbvAccum& dst, int sliceIdx, const char* sliceName, int64_t nowQpc, uint64_t nowTsc, uint32_t curSimFrame) {
+    double wallMs = (nowQpc - g_abvPhaseStartQpc) * g_qpcToMs;
+    uint64_t dTsc = (nowTsc > g_abvPhaseStartTsc) ? (nowTsc - g_abvPhaseStartTsc) : 1u;
+    uint32_t dSim = (curSimFrame >= g_abvPhaseStartFrm) ? (curSimFrame - g_abvPhaseStartFrm) : 0u;
+    double avgFps = (wallMs > 1.0) ? (g_abvPhaseRenderCnt / (wallMs / 1000.0)) : 0.0;
+    double avgSim = (wallMs > 1.0) ? (dSim / (wallMs / 1000.0)) : 0.0;
+    double msTick = (dSim > 0) ? (wallMs / static_cast<double>(dSim)) : 0.0;
+
+    if (dst.simFrames == 0 && dst.wallMs == 0.0) dst.firstFrm = g_abvPhaseStartFrm;
+    dst.lastFrm       = curSimFrame;
+    dst.wallMs       += wallMs;
+    dst.tsc          += dTsc;
+    dst.simFrames    += dSim;
+    dst.renderFrames += g_abvPhaseRenderCnt;
+    for (int k = 0; k < OF_COUNT; ++k) {
+        dst.opt[k].calls    += g_optFuncCum[k].calls;
+        dst.opt[k].fastHits += g_optFuncCum[k].fastHits;
+        dst.opt[k].cycles   += g_optFuncCum[k].cycles;
+        if (g_optFuncCum[k].maxCycles > dst.opt[k].maxCycles) dst.opt[k].maxCycles = g_optFuncCum[k].maxCycles;
+    }
+    dst.compHits   += g_reuseCompSnapHits;   dst.compBuilds += g_reuseCompSnapBuilds;
+    dst.s0fHits    += g_reuse0FSnapHits;     dst.s0fBuilds  += g_reuse0FSnapBuilds;
+    dst.skHits     += g_reuseSkirmCompHits;  dst.skBuilds   += g_reuseSkirmCompBuilds;
+    dst.p69Hits    += g_reuse69CHandoffHits;
+    dst.bg1        += g_reuseBgCaller8848B2; dst.bg2        += g_reuseBgCaller8C2FF8;
+    dst.bgMemo     += g_reuseBgMemoHitsCum;
+    dst.nugPass    += g_nugEvtPassed;        dst.nugRaw     += g_nugEvtRawTested;
+
+    if (sliceIdx >= 0 && sliceIdx < 5) {
+        g_abvSliceFps[sliceIdx]       = avgFps;
+        g_abvSliceSimHz[sliceIdx]     = avgSim;
+        g_abvSliceMsPerTick[sliceIdx] = msTick;
+        g_abvSliceFrames[sliceIdx]    = dSim;
+    }
+    if (g_logFile) {
+        fprintf(g_logFile, "[ABV-SLICE] SLICE=%-6s SimFrames=%3u AvgFPS=%6.2f AvgSimHz=%6.2f MsPerTick=%6.2f WallMs=%.1f FrameRange=%u..%u\n",
+                sliceName, dSim, avgFps, avgSim, msTick, wallMs, g_abvPhaseStartFrm, curSimFrame);
+        fflush(g_logFile);
+    }
+}
+
+static void dumpAbvAccumPhase(const char* phaseName, const AbvAccum& acc) {
+    if (!g_logFile) return;
+    double msPerCyc = (acc.tsc > 0) ? (acc.wallMs / static_cast<double>(acc.tsc)) : 0.0;
+    double avgFps   = (acc.wallMs > 1.0) ? (acc.renderFrames / (acc.wallMs / 1000.0)) : 0.0;
+    double avgSim   = (acc.wallMs > 1.0) ? (acc.simFrames / (acc.wallMs / 1000.0)) : 0.0;
+
+    fprintf(g_logFile, "\n[AUTO-ABV-BEGIN] PHASE=%s\n", phaseName);
+    fprintf(g_logFile, "[AUTO-ABV-SUMMARY] PHASE=%s SimFrames=%u AvgFPS=%.2f AvgSimHz=%.2f WallMs=%.1f FrameRange=%u..%u\n",
+            phaseName, acc.simFrames, avgFps, avgSim, acc.wallMs, acc.firstFrm, acc.lastFrm);
+    fprintf(g_logFile, "[OPT-REUSE] CompSnap=%llu/%llu Snap0F=%llu/%llu SkirmComp=%llu/%llu P69CHandoff=%llu BldGridCallers=(8848B2:%llu,8C2FF8:%llu,memo:%llu) NugEvtFilter=(%llu/%llu)\n",
+            static_cast<unsigned long long>(acc.compHits),
+            static_cast<unsigned long long>(acc.compBuilds),
+            static_cast<unsigned long long>(acc.s0fHits),
+            static_cast<unsigned long long>(acc.s0fBuilds),
+            static_cast<unsigned long long>(acc.skHits),
+            static_cast<unsigned long long>(acc.skBuilds),
+            static_cast<unsigned long long>(acc.p69Hits),
+            static_cast<unsigned long long>(acc.bg1),
+            static_cast<unsigned long long>(acc.bg2),
+            static_cast<unsigned long long>(acc.bgMemo),
+            static_cast<unsigned long long>(acc.nugPass),
+            static_cast<unsigned long long>(acc.nugRaw));
+    for (int k = 0; k < OF_COUNT; ++k) {
+        const OptFuncStat& c = acc.opt[k];
+        double totMs = c.cycles * msPerCyc;
+        double avgUs = c.calls ? ((totMs * 1000.0) / static_cast<double>(c.calls)) : 0.0;
+        double maxMs = c.maxCycles * msPerCyc;
+        fprintf(g_logFile, "[OPT-CUM] %-22s calls=%-8llu fast=%-8llu total_ms=%8.3f avg_us=%8.2f max_ms=%7.3f\n",
+                kOptFuncNames[k],
+                static_cast<unsigned long long>(c.calls),
+                static_cast<unsigned long long>(c.fastHits),
+                totMs, avgUs, maxMs);
+    }
+    fprintf(g_logFile, "[AUTO-ABV-END] PHASE=%s\n\n", phaseName);
+    fflush(g_logFile);
 }
 
 static void stepAutoAbvStateMachine(int64_t nowQpc, uint64_t nowTsc) {
@@ -4749,8 +5921,10 @@ static void stepAutoAbvStateMachine(int64_t nowQpc, uint64_t nowTsc) {
                 g_abvPhaseStartTsc = nowTsc;
                 g_abvPhaseStartFrm = sf;
                 g_abvPhaseRenderCnt = 0;
+                std::memset(&g_abvOffAcc, 0, sizeof(g_abvOffAcc));
+                std::memset(&g_abvOnAcc,  0, sizeof(g_abvOnAcc));
                 if (g_logFile) {
-                    fprintf(g_logFile, "[AUTO-ABV] Simulation live (frame=%u). Warming up 4s before OFF -> ON -> VERIFY (%us each)...\n", sf, g_autoAbvSec);
+                    fprintf(g_logFile, "[AUTO-ABV] Simulation live (frame=%u). Warming up 4s before symmetric OFF1->ON1->OFF2->ON2->OFF3->VERIFY (%us each)...\n", sf, g_autoAbvSec);
                     fflush(g_logFile);
                 }
                 updateWindowTitleHud();
@@ -4764,54 +5938,56 @@ static void stepAutoAbvStateMachine(int64_t nowQpc, uint64_t nowTsc) {
     double targetSec = (g_abvState == ABV_WARMUP) ? 4.0 : static_cast<double>(g_autoAbvSec);
     if (elapsedSec < targetSec) return;
 
+    auto startNextSlice = [&](AutoAbvState nextState, bool f8On, bool verOn, uint32_t toneHz, const char* label) {
+        g_multiCoreEnabled.store(f8On);
+        g_verifyEnabled = verOn;
+        if (verOn) resetVerifyCounters();
+        clearAllRuntimeCaches();
+        g_abvState = nextState;
+        g_abvPhaseStartQpc = nowQpc;
+        g_abvPhaseStartTsc = nowTsc;
+        g_abvPhaseStartFrm = sf;
+        g_abvPhaseRenderCnt = 0;
+        if (toneHz) playToneAsync(toneHz, 65);
+        if (g_logFile) {
+            fprintf(g_logFile, "[AUTO-ABV] Starting %s (%us, frame=%u)\n", label, g_autoAbvSec, sf);
+            fflush(g_logFile);
+        }
+        updateWindowTitleHud();
+    };
+
     if (g_abvState == ABV_WARMUP) {
-        g_multiCoreEnabled.store(false);
-        g_verifyEnabled = false;
-        clearAllRuntimeCaches();
-        g_abvState = ABV_OFF;
-        g_abvPhaseStartQpc = nowQpc;
-        g_abvPhaseStartTsc = nowTsc;
-        g_abvPhaseStartFrm = sf;
-        g_abvPhaseRenderCnt = 0;
-        playToneAsync(660, 70);
+        startNextSlice(ABV_OFF_1, false, false, 660, "1/6 OFF#1 (F8=OFF)");
+    } else if (g_abvState == ABV_OFF_1) {
+        accumAbvSlice(g_abvOffAcc, 0, "OFF_1", nowQpc, nowTsc, sf);
+        startNextSlice(ABV_ON_1, true, false, 1046, "2/6 ON#1  (F8=ON)");
+    } else if (g_abvState == ABV_ON_1) {
+        accumAbvSlice(g_abvOnAcc, 1, "ON_1", nowQpc, nowTsc, sf);
+        startNextSlice(ABV_OFF_2, false, false, 660, "3/6 OFF#2 (F8=OFF)");
+    } else if (g_abvState == ABV_OFF_2) {
+        accumAbvSlice(g_abvOffAcc, 2, "OFF_2", nowQpc, nowTsc, sf);
+        startNextSlice(ABV_ON_2, true, false, 1046, "4/6 ON#2  (F8=ON)");
+    } else if (g_abvState == ABV_ON_2) {
+        accumAbvSlice(g_abvOnAcc, 3, "ON_2", nowQpc, nowTsc, sf);
+        startNextSlice(ABV_OFF_3, false, false, 660, "5/6 OFF#3 (F8=OFF)");
+    } else if (g_abvState == ABV_OFF_3) {
+        accumAbvSlice(g_abvOffAcc, 4, "OFF_3", nowQpc, nowTsc, sf);
+        // Trapezoidal time-centroid-matched comparison (centroid = slice #2 for BOTH OFF and ON!)
+        double offMsMatched  = 0.25 * (g_abvSliceMsPerTick[0] + 2.0 * g_abvSliceMsPerTick[2] + g_abvSliceMsPerTick[4]);
+        double onMsMatched   = 0.50 * (g_abvSliceMsPerTick[1] + g_abvSliceMsPerTick[3]);
+        double offFpsMatched = 0.25 * (g_abvSliceFps[0]       + 2.0 * g_abvSliceFps[2]       + g_abvSliceFps[4]);
+        double onFpsMatched  = 0.50 * (g_abvSliceFps[1]       + g_abvSliceFps[3]);
+        double tickSpeedup   = (onMsMatched > 0.01)  ? (offMsMatched / onMsMatched) : 1.0;
+        double fpsSpeedup    = (offFpsMatched > 0.01) ? (onFpsMatched / offFpsMatched) : 1.0;
         if (g_logFile) {
-            fprintf(g_logFile, "[AUTO-ABV] Starting Phase 1/3: F8=OFF (pure vanilla baseline, %us, frame=%u)\n", g_autoAbvSec, sf);
-            fflush(g_logFile);
+            fprintf(g_logFile,
+                    "\n[ABV-SANDWICH] CentroidMatched: OFF_FPS=%.2f -> ON_FPS=%.2f (%.3fx, %+.2f%%) | OFF_MsTick=%.2fms -> ON_MsTick=%.2fms (%.3fx, %+.2f%%)\n",
+                    offFpsMatched, onFpsMatched, fpsSpeedup, (fpsSpeedup - 1.0) * 100.0,
+                    offMsMatched, onMsMatched, tickSpeedup, (tickSpeedup - 1.0) * 100.0);
         }
-        updateWindowTitleHud();
-    } else if (g_abvState == ABV_OFF) {
-        dumpAutoAbvPhase("OFF", nowQpc, nowTsc, sf);
-        g_multiCoreEnabled.store(true);
-        g_verifyEnabled = false;
-        clearAllRuntimeCaches();
-        g_abvState = ABV_ON;
-        g_abvPhaseStartQpc = nowQpc;
-        g_abvPhaseStartTsc = nowTsc;
-        g_abvPhaseStartFrm = sf;
-        g_abvPhaseRenderCnt = 0;
-        playToneAsync(1046, 70);
-        if (g_logFile) {
-            fprintf(g_logFile, "[AUTO-ABV] Starting Phase 2/3: F8=ON (full RA3Revo engine, %us, frame=%u)\n", g_autoAbvSec, sf);
-            fflush(g_logFile);
-        }
-        updateWindowTitleHud();
-    } else if (g_abvState == ABV_ON) {
-        dumpAutoAbvPhase("ON", nowQpc, nowTsc, sf);
-        g_multiCoreEnabled.store(true);
-        g_verifyEnabled = true;
-        resetVerifyCounters();
-        clearAllRuntimeCaches();
-        g_abvState = ABV_VERIFY;
-        g_abvPhaseStartQpc = nowQpc;
-        g_abvPhaseStartTsc = nowTsc;
-        g_abvPhaseStartFrm = sf;
-        g_abvPhaseRenderCnt = 0;
-        playToneAsync(1318, 70);
-        if (g_logFile) {
-            fprintf(g_logFile, "[AUTO-ABV] Starting Phase 3/3: F8=ON + VERIFY=1 (live shadow determinism, %us, frame=%u)\n", g_autoAbvSec, sf);
-            fflush(g_logFile);
-        }
-        updateWindowTitleHud();
+        dumpAbvAccumPhase("OFF", g_abvOffAcc);
+        dumpAbvAccumPhase("ON",  g_abvOnAcc);
+        startNextSlice(ABV_VERIFY, true, true, 1318, "6/6 VERIFY (F8=ON + VERIFY=1)");
     } else if (g_abvState == ABV_VERIFY) {
         dumpAutoAbvPhase("VERIFY", nowQpc, nowTsc, sf);
         g_verifyEnabled = false;
@@ -4820,7 +5996,7 @@ static void stepAutoAbvStateMachine(int64_t nowQpc, uint64_t nowTsc) {
         g_abvState = ABV_DONE;
         playToneAsync(880, 80, 1175, 80, 1568, 160);
         if (g_logFile) {
-            fprintf(g_logFile, "[AUTO-ABV] ALL 3 PHASES COMPLETE! Restored F8=ON (VERIFY=OFF).\n");
+            fprintf(g_logFile, "[AUTO-ABV] ALL 6 SLICES COMPLETE! Restored F8=ON (VERIFY=OFF).\n");
             fflush(g_logFile);
         }
         updateWindowTitleHud();
@@ -5936,14 +7112,18 @@ DWORD WINAPI InitThread(LPVOID) {
     installCall("Path->69C160(ShortCut)",  0x0069D4C1u, 0x0069C160u, reinterpret_cast<void*>(&Hook_69C160_ShortCircuit));
     installCall("Path->690680(EarlyExit)", 0x0069D4FAu, 0x00690680u, reinterpret_cast<void*>(&Hook_690680_BoolOnly));
 
+    // Phase 7A: Pure-positive Corona & Vanilla Deterministic Engine Optimizations
+    installCall("7A9->FlagDiff(6EF5A0)",  0x007A9878u, 0x006EF5A0u, reinterpret_cast<void*>(&Hook_FlagDiff_6EF5A0));
+    installCall("Locom->Pick(73ABC0)",    0x007DD065u, 0x0073ABC0u, reinterpret_cast<void*>(&Hook_LocomPick_73ABC0));
+    installCall("NugEvt->Tpl(56E900)",    0x00726760u, 0x0056E900u, reinterpret_cast<void*>(&Hook_Nugget726740_FindTpl));
+    installCall("NugEvt->Query(9977E0)",  0x007267E4u, 0x009977E0u, reinterpret_cast<void*>(&Hook_Nugget726740_Query));
+
     // Optional deep X-Ray hooks inside AIUpdateInterface::update & Strat.Sub1 (ZERO overhead unless RA3REVO_XRAY=1)
     if (g_xrayEnabled) {
         installCall("AIUpd->7560C0",    0x007D9FA0u, 0x007560C0u, reinterpret_cast<void*>(&Hook_AIU_7560C0));
         installCall("AIUpd->7558B0",    0x007D9FA8u, 0x007558B0u, reinterpret_cast<void*>(&Hook_AIU_7558B0));
         installCall("AIUpd->837E90",    0x007DA011u, 0x00837E90u, reinterpret_cast<void*>(&Hook_AIU_837E90));
-        installCall("AIUpd->4E8BF0_1",  0x007DA023u, 0x004E8BF0u, reinterpret_cast<void*>(&Hook_AIU_4E8BF0));
         installCall("AIUpd->830320",    0x007DA0AEu, 0x00830320u, reinterpret_cast<void*>(&Hook_AIU_830320));
-        installCall("AIUpd->4E8BF0_2",  0x007DA0FFu, 0x004E8BF0u, reinterpret_cast<void*>(&Hook_AIU_4E8BF0));
         installCall("AIUpd->7A9870",    0x007DA106u, 0x007A9870u, reinterpret_cast<void*>(&Hook_AIU_7A9870));
         installCall("AIUpd->73AEA0",    0x007DA138u, 0x0073AEA0u, reinterpret_cast<void*>(&Hook_AIU_73AEA0));
         installCall("AIUpd->7215B0",    0x007DA13Fu, 0x007215B0u, reinterpret_cast<void*>(&Hook_AIU_7215B0));
@@ -5953,6 +7133,136 @@ DWORD WINAPI InitThread(LPVOID) {
         installCall("Strat1->8D3D50",   0x008D6DF4u, 0x008D3D50u, reinterpret_cast<void*>(&Hook_S1_8D3D50));
         installCall("Strat1->8C95A0",   0x008D6DFBu, 0x008C95A0u, reinterpret_cast<void*>(&Hook_S1_8C95A0));
         installCall("Strat1->8D0390",   0x008D6E18u, 0x008D0390u, reinterpret_cast<void*>(&Hook_S1_8D0390));
+
+        // 0x0075A5D0 WeaponEffectNugget vtable X-Ray (3 exact 10-byte dispatch sites)
+        auto patchNuggetSite = [](const char* name, uintptr_t site, const uint8_t exp[10], void* hookFn) {
+            uint8_t rep[10] = {0x56, 0x8B, 0xCF, 0xE8, 0, 0, 0, 0, 0x90, 0x90};
+            int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(hookFn) - (site + 3 + 5));
+            std::memcpy(rep + 4, &rel, 4);
+            bool ok = applyBytesPatch(site, exp, rep, 10);
+            if (g_logFile) {
+                fprintf(g_logFile, "[HOOK] XRaySite %-23s site=0x%08X -> %s\n",
+                        name, static_cast<unsigned>(site), ok ? "OK" : "SKIPPED");
+                fflush(g_logFile);
+            }
+        };
+        const uint8_t expPos[10] = {0x8B, 0x17, 0x8B, 0x42, 0x20, 0x56, 0x8B, 0xCF, 0xFF, 0xD0};
+        const uint8_t expObj[10] = {0x8B, 0x07, 0x8B, 0x50, 0x1C, 0x56, 0x8B, 0xCF, 0xFF, 0xD2};
+        patchNuggetSite("NuggetPos1(75AAE1)", 0x0075AAE1u, expPos, reinterpret_cast<void*>(&Hook_NuggetPos_XRay));
+        patchNuggetSite("NuggetObj (75AB58)", 0x0075AB58u, expObj, reinterpret_cast<void*>(&Hook_NuggetObj_XRay));
+        patchNuggetSite("NuggetPos2(75ABB4)", 0x0075ABB4u, expPos, reinterpret_cast<void*>(&Hook_NuggetPos_XRay));
+
+        // 0x007A9870 (10% Wall) & 0x007AD3C0/7AD200 (7.7% Wall) deep X-Ray
+        // (7A9->6EF5A0 is now always hooked by production Hook_FlagDiff_6EF5A0 which also feeds AIU_7A9_6EF5A0!)
+        installCall("WS->Turret",     0x007AD3CDu, 0x00838150u, reinterpret_cast<void*>(&Hook_WS_838150_XRay));
+        installCall("WS->7768A0",     0x007AD227u, 0x007768A0u, reinterpret_cast<void*>(&Hook_WS_7768A0_XRay));
+        installCall("WS->75A070",     0x007AD240u, 0x0075A070u, reinterpret_cast<void*>(&Hook_WS_75A070_XRay));
+        installCall("WS->79B8D0",     0x007AD25Cu, 0x0079B8D0u, reinterpret_cast<void*>(&Hook_WS_79B8D0_XRay));
+        installCall("WS->78B5F0",     0x007AD2DAu, 0x0078B5F0u, reinterpret_cast<void*>(&Hook_WS_78B5F0_XRay));
+        installCall("WS->759DF0",     0x007AD2F6u, 0x00759DF0u, reinterpret_cast<void*>(&Hook_WS_759DF0_XRay));
+        {
+            const uint8_t expSM[12] = {0x8B, 0x11, 0x8B, 0x42, 0x10, 0xBF, 0xFF, 0xFF, 0xFF, 0x3F, 0xFF, 0xD0};
+            uint8_t repSM[12] = {0xBF, 0xFF, 0xFF, 0xFF, 0x3F, 0xE8, 0, 0, 0, 0, 0x90, 0x90};
+            int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&Hook_7A9_SMUpd_XRay) - (0x007A99AEu + 5 + 5));
+            std::memcpy(repSM + 6, &rel, 4);
+            applyBytesPatch(0x007A99AEu, expSM, repSM, 12);
+        }
+        {
+            const uint8_t expV2[12] = {0x8B, 0x16, 0x8B, 0x82, 0xA0, 0x02, 0x00, 0x00, 0x8B, 0xCE, 0xFF, 0xD0};
+            uint8_t repV2[12] = {0x8B, 0xCE, 0xE8, 0, 0, 0, 0, 0x90, 0x90, 0x90, 0x90, 0x90};
+            int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&Hook_7A9_Vfn2A0_XRay) - (0x007A9A58u + 2 + 5));
+            std::memcpy(repV2 + 3, &rel, 4);
+            applyBytesPatch(0x007A9A58u, expV2, repV2, 12);
+        }
+        // Logic.P1 sub-call X-Ray (exposes Corona's 7.95% Logic.P1!)
+        installCall("P1->4E91F0",     0x004F85C3u, 0x004E91F0u, reinterpret_cast<void*>(&Hook_P1_4E91F0_XRay));
+        installCall("P1->4EEC90",     0x004F85CEu, 0x004EEC90u, reinterpret_cast<void*>(&Hook_P1_4EEC90_XRay));
+        installCall("P1->4DF4A0",     0x004F85D9u, 0x004DF4A0u, reinterpret_cast<void*>(&Hook_P1_4DF4A0_XRay));
+        // NOTE: Do NOT hook 0x004F85FD or 0x004F8627 (P1->Cmd4F23E0_1/2)!
+        // RA3BattleNet NativeDll.dll patches 0x004F85FD..0x004F8602 and 0x004F8627..0x004F862C
+        // and FailFast-aborts (0xc0000409) if overwritten. Cmd4F23E0 time is inferred as Logic.P1 minus the rest.
+        {
+            const uint8_t exp7[7] = {0x8B, 0x11, 0x8B, 0x42, 0x14, 0xFF, 0xD0};
+            auto patchV14 = [&](uintptr_t site, void* fn) {
+                uint8_t rep7[7] = {0xE8, 0, 0, 0, 0, 0x90, 0x90};
+                int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(fn) - (site + 5));
+                std::memcpy(rep7 + 1, &rel, 4);
+                applyBytesPatch(site, exp7, rep7, 7);
+            };
+            patchV14(0x004F8598u, reinterpret_cast<void*>(&Hook_P1_Vfn14_XRay<P1_VCE2FD0>));
+            patchV14(0x004F85A5u, reinterpret_cast<void*>(&Hook_P1_Vfn14_XRay<P1_VCD8CF4>));
+            patchV14(0x004F85E4u, reinterpret_cast<void*>(&Hook_P1_Vfn14_XRay<P1_VGL194>));
+            const uint8_t exp11[11] = {0x8B, 0x51, 0x04, 0x8B, 0x42, 0x14, 0x83, 0xC1, 0x04, 0xFF, 0xD0};
+            uint8_t rep11[11] = {0x83, 0xC1, 0x04, 0xE8, 0, 0, 0, 0, 0x90, 0x90, 0x90};
+            int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&Hook_P1_Vfn14_XRay<P1_VCD8D10>) - (0x004F85B2u + 3 + 5));
+            std::memcpy(rep11 + 4, &rel, 4);
+            applyBytesPatch(0x004F85B2u, exp11, rep11, 11);
+        }
+
+        // TargetHandler::update (0x00837E90) internal breakdown
+        installCall("TH->835610",     0x00837EFBu, 0x00835610u, reinterpret_cast<void*>(&Hook_TH_835610_XRay));
+        installCall("TH->8266D0",     0x00837F0Eu, 0x008266D0u, reinterpret_cast<void*>(&Hook_TH_8266D0_XRay));
+        installCall("TH->826310",     0x00838031u, 0x00826310u, reinterpret_cast<void*>(&Hook_TH_826310_XRay));
+        installCall("TH->829640",     0x00838050u, 0x00829640u, reinterpret_cast<void*>(&Hook_TH_829640_XRay));
+        installCall("TH->7FE520",     0x008380EBu, 0x007FE520u, reinterpret_cast<void*>(&Hook_TH_7FE520_XRay));
+        installCall("TH->8264F0",     0x008380F9u, 0x008264F0u, reinterpret_cast<void*>(&Hook_TH_8264F0_XRay));
+        installCall("TH->8378F0",     0x00838106u, 0x008378F0u, reinterpret_cast<void*>(&Hook_TH_8378F0_XRay));
+        installCall("Tur->837E90",    0x008381C6u, 0x00837E90u, reinterpret_cast<void*>(&Hook_TH_Tur837E90_XRay));
+        installCall("Acq->836890",    0x0083791Au, 0x00836890u, reinterpret_cast<void*>(&Hook_TH_836890_XRay));
+        installCall("Acq->831970_1",  0x00837984u, 0x00831970u, reinterpret_cast<void*>(&Hook_TH_831970_XRay));
+        installCall("Acq->831970_2",  0x008379A2u, 0x00831970u, reinterpret_cast<void*>(&Hook_TH_831970_XRay));
+        installCall("Acq->835930",    0x00837B8Bu, 0x00835930u, reinterpret_cast<void*>(&Hook_TH_835930_XRay));
+
+        // State::checkTransitions (0x00601635) condition callback X-Ray (ALL AI / Turret / Weapon state machines!)
+        {
+            const uint8_t expC[7] = {0x50, 0x53, 0xFF, 0xD1, 0x83, 0xC4, 0x08};
+            uint8_t repC[7] = {0x50, 0x53, 0xE8, 0, 0, 0, 0};
+            int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&Hook_StateCond_XRay) - (0x00601635u + 2 + 5));
+            std::memcpy(repC + 3, &rel, 4);
+            bool ok = applyBytesPatch(0x00601635u, expC, repC, 7);
+            if (g_logFile) {
+                fprintf(g_logFile, "[HOOK] XRaySite StateCond(601635)       -> %s\n", ok ? "OK" : "SKIPPED");
+                fflush(g_logFile);
+            }
+        }
+
+        // Direction A X-Ray: PathfindSystem::update breakdown (ZERO collision with BattleNet/Corona)
+        installCall("PF->Grid(6A8AB0)",     0x006B4F9Cu, 0x006A8AB0u, reinterpret_cast<void*>(&Hook_PfVoid_XRay<PF_6A8AB0, 0x006A8AB0u>));
+        installCall("PF->Async(6B4160)",    0x006B460Au, 0x006B4160u, reinterpret_cast<void*>(&Hook_PfVoid_XRay<PF_ASYNC,  0x006B4160u>));
+        installCall("PF->Q1(70D950)",       0x006B46ECu, 0x0070D950u, reinterpret_cast<void*>(&Hook_PfVoid_XRay<PF_Q1,     0x0070D950u>));
+        installCall("PF->Q2(6B1F50)",       0x006B4806u, 0x006B1F50u, reinterpret_cast<void*>(&Hook_PfVoid_XRay<PF_Q2,     0x006B1F50u>));
+        installCall("PF->Solve(69B5E0)_1",  0x006B40F2u, 0x0069B5E0u, reinterpret_cast<void*>(&Hook_PfSolve_XRay));
+        installCall("PF->Solve(69B5E0)_2",  0x006B3D99u, 0x0069B5E0u, reinterpret_cast<void*>(&Hook_PfSolve_XRay));
+        installCall("PF->Solve(69B5E0)_3",  0x006A23A5u, 0x0069B5E0u, reinterpret_cast<void*>(&Hook_PfSolve_XRay));
+        installCall("PF->Solve(69B5E0)_4",  0x006A269Du, 0x0069B5E0u, reinterpret_cast<void*>(&Hook_PfSolve_XRay));
+        installCall("PF->Clean(69B6B0)_1",  0x006B40FBu, 0x0069B6B0u, reinterpret_cast<void*>(&Hook_PfVoid_XRay<PF_CLEANUP, 0x0069B6B0u>));
+        installCall("PF->Clean(69B6B0)_2",  0x006B3DA0u, 0x0069B6B0u, reinterpret_cast<void*>(&Hook_PfVoid_XRay<PF_CLEANUP, 0x0069B6B0u>));
+        installCall("PF->Clean(69B6B0)_3",  0x006A23ACu, 0x0069B6B0u, reinterpret_cast<void*>(&Hook_PfVoid_XRay<PF_CLEANUP, 0x0069B6B0u>));
+        installCall("PF->Clean(69B6B0)_4",  0x006A26A4u, 0x0069B6B0u, reinterpret_cast<void*>(&Hook_PfVoid_XRay<PF_CLEANUP, 0x0069B6B0u>));
+
+        // Direction B X-Ray: Lua 4.0.1 C++ Marshaling (56E7F0) / GC (409470) / Bytecode (4077C0) / C-Bindings (403C53)
+        installCall("Lua->PushObj_1",       0x005A017Cu, 0x0056E7F0u, reinterpret_cast<void*>(&Hook_LuaPushObj_XRay));
+        installCall("Lua->PushObj_2",       0x005A0212u, 0x0056E7F0u, reinterpret_cast<void*>(&Hook_LuaPushObj_XRay));
+        installCall("Lua->PushObj_3",       0x005A0444u, 0x0056E7F0u, reinterpret_cast<void*>(&Hook_LuaPushObj_XRay));
+        installCall("Lua->PushObj_4",       0x005A0454u, 0x0056E7F0u, reinterpret_cast<void*>(&Hook_LuaPushObj_XRay));
+        installCall("Lua->PushObj_5",       0x005A04E6u, 0x0056E7F0u, reinterpret_cast<void*>(&Hook_LuaPushObj_XRay));
+        installCall("Lua->Call5A_1",        0x005A02ACu, 0x00403E30u, reinterpret_cast<void*>(&Hook_LuaCallFrom5A_XRay));
+        installCall("Lua->Call5A_2",        0x005A0548u, 0x00403E30u, reinterpret_cast<void*>(&Hook_LuaCallFrom5A_XRay));
+        installCall("Lua->CheckGC_1",       0x00403D47u, 0x00409470u, reinterpret_cast<void*>(&Hook_LuaCheckGC_XRay));
+        installCall("Lua->CheckGC_2",       0x00403DF5u, 0x00409470u, reinterpret_cast<void*>(&Hook_LuaCheckGC_XRay));
+        installCall("Lua->Bytecode",        0x00403CF9u, 0x004077C0u, reinterpret_cast<void*>(&Hook_LuaVExecute_XRay));
+        {
+            // 0x00403C53 (11 bytes): 8B 03 56 FF D0 C1 E0 04 83 C4 04 -> mov ecx,[ebx]; mov edx,esi; call Hook_LuaCallC_XRay; nop; nop
+            const uint8_t expLC[11] = {0x8B, 0x03, 0x56, 0xFF, 0xD0, 0xC1, 0xE0, 0x04, 0x83, 0xC4, 0x04};
+            uint8_t repLC[11] = {0x8B, 0x0B, 0x8B, 0xD6, 0xE8, 0, 0, 0, 0, 0x90, 0x90};
+            int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&Hook_LuaCallC_XRay) - (0x00403C53u + 4 + 5));
+            std::memcpy(repLC + 5, &rel, 4);
+            bool ok = applyBytesPatch(0x00403C53u, expLC, repLC, 11);
+            if (g_logFile) {
+                fprintf(g_logFile, "[HOOK] XRaySite LuaCallC(403C53)        -> %s\n", ok ? "OK" : "SKIPPED");
+                fflush(g_logFile);
+            }
+        }
     }
 
     if (g_logFile) {

@@ -18,7 +18,9 @@
         "AIStrat_Target_8C8E60": { "minCalls": 1000,  "verifyKeys": ["StratTgt"],               "minVerify": 500 },
         "AIBld_Score_8939C0":    { "minCalls": 200,   "verifyKeys": ["BldScore"],               "minVerify": 100 },
         "AIPwrAdv_89AE70":       { "minCalls": 15,    "verifyKeys": ["PwrAdv"],                 "minVerify": 10 },
-        "AIHasObj_89B9F0":       { "minCalls": 200,   "verifyKeys": ["HasObj"],                 "minVerify": 100 }
+        "AIHasObj_89B9F0":       { "minCalls": 200,   "verifyKeys": ["HasObj"],                 "minVerify": 100 },
+        "FlagDiff_6EF5A0":       { "minCalls": 50000, "verifyKeys": ["FlagDiff"],               "minVerify": 5000 },
+        "LocomPick_73ABC0":      { "minCalls": 25000, "verifyKeys": ["Locom"],                  "minVerify": 5000 }
       }
     },
     {
@@ -32,7 +34,9 @@
         "AIBld_Score_8939C0":    { "minCalls": 150,   "verifyKeys": ["BldScore"],               "minVerify": 100 },
         "AIPwrAdv_89AE70":       { "minCalls": 15,    "verifyKeys": ["PwrAdv"],                 "minVerify": 10 },
         "AIHasObj_89B9F0":       { "minCalls": 150,   "verifyKeys": ["HasObj"],                 "minVerify": 100 },
-        "Team_Update_842D90":    { "minCalls": 2000,  "verifyKeys": ["Team"],                   "minVerify": 500 }
+        "Team_Update_842D90":    { "minCalls": 2000,  "verifyKeys": ["Team"],                   "minVerify": 500 },
+        "FlagDiff_6EF5A0":       { "minCalls": 10000, "verifyKeys": ["FlagDiff"],               "minVerify": 1000 },
+        "LocomPick_73ABC0":      { "minCalls": 10000, "verifyKeys": ["Locom"],                  "minVerify": 1000 }
       }
     },
     {
@@ -62,7 +66,10 @@
         "AIHasObj_89B9F0":       { "minCalls": 150,   "verifyKeys": ["HasObj"],                 "minVerify": 100 },
         "AIPwrAdv_89AE70":       { "minCalls": 15,    "verifyKeys": ["PwrAdv"],                 "minVerify": 10 },
         "AIBld_Score_8939C0":    { "minCalls": 100,   "verifyKeys": ["BldScore"],               "minVerify": 50 },
-        "Team_Update_842D90":    { "minCalls": 2000,  "verifyKeys": ["Team"],                   "minVerify": 500 }
+        "Team_Update_842D90":    { "minCalls": 2000,  "verifyKeys": ["Team"],                   "minVerify": 500 },
+        "FlagDiff_6EF5A0":       { "minCalls": 50000, "verifyKeys": ["FlagDiff"],               "minVerify": 5000 },
+        "LocomPick_73ABC0":      { "minCalls": 25000, "verifyKeys": ["Locom"],                  "minVerify": 5000 },
+        "NuggetEvt_726740":      { "minCalls": 500,   "verifyKeys": ["NugEvt"],                 "minVerify": 100 }
       }
     }
   ]

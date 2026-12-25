@@ -17,11 +17,11 @@ This document explains every runtime modification performed by `engine/RA3RevoEn
 - `.rdata` vtable slot hooks (e.g., `GameEngine::update`, `GameLogic::update`, `CollisionManager::update`, `PathfindSystem::update`)
 - Verified 5-byte `E8`/`E9` call-site patches with original-byte verification (`applyBytesPatch`), all cleanly reverted on `DLL_PROCESS_DETACH`.
 
-Because hooks target `ra3_1.12.game` vtables and verified call sites rather than overwriting mod trampolines, it coexists cleanly with **Corona Mod** (`RA3LuaBridge.dll` / `EnhancerCorona.dll`) and **RA3BattleNet** (`NativeDll.dll` — all 44 hooks verified zero-conflict against RA3BattleNet's 139 memory patches, including avoiding `0x00859DFC` used by `pause_base_markers.ixx`).
+Because hooks target `ra3_1.12.game` vtables and verified call sites rather than overwriting mod trampolines, it coexists cleanly with **Corona Mod 3.259** (`RA3LuaBridge.dll` / `EnhancerCorona.dll`) and **RA3BattleNet** (`NativeDll.dll` — all production and X-Ray hooks audited byte-for-byte against `NativeDll.dll` and `RA3LuaBridge.dll` patch sites, explicitly avoiding `0x00859DFC` and `0x004F85FD`/`0x004F8627`).
 
 ---
 
-## 3. The 8 Bit-Exact Equivalent Optimizations (`F8`)
+## 3. The 14 Bit-Exact Equivalent Optimizations (`F8`)
 
 ### 3.1 5-Core `CollisionManager` Stage 1 Reset (`0x00998010`)
 - **Implementation**: `parallelStage1ResetChunk` + `runParallelStage1Reset` (`engine/RA3RevoEngine.cpp`)
@@ -86,7 +86,31 @@ Because hooks target `ra3_1.12.game` vtables and verified call sites rather than
 - **Vanilla bottleneck**: `Bld.sub_8C4FB0` scores multiple buildable templates per AI player per tick by calling `0x008939C0`. Every single call rebuilds `myArmyComp`, `enemyUnitsComp`, and `enemyStructsComp` from scratch — walking all enemy `0x0D` and `0x2E` RB-trees and locking global `0xCD8D80` per object — even though none of those compositions depend on the candidate template.
 - **Acceleration**:
   - Builds a lock-free per-tick `PlayerUnitCache` (unit coords + pre-aggregated structure template histograms) shared across all AI players.
-  - Builds `myArmyComp`, `enemyUnitsComp`, and `enemyStructsComp` ONCE per AI player per tick, reuses them across all scored templates, and frees all temporary trees via RA3's own `0x005C7050` at the end of `Hook_TheAIUpdate` (**`4.2×` faster `Bld.sub_8C4FB0`**, **`3.3×` faster `AI.BuildMgr`**, bit-exact IEEE-754 float parity).
+  - Builds `myArmyComp`, `enemyUnitsComp`, and `enemyStructsComp` ONCE per AI player per tick, reuses them across all scored templates, and frees all temporary trees via RA3's own `0x005C7050` at the end of `Hook_TheAIUpdate` (**`2.0×–4.2×` faster `0x008939C0`**, bit-exact IEEE-754 float parity).
+
+### 3.9 Static Terrain-Layer Caching & Byte-Mask Rejection for `BuildGrid` (`0x004E7950`)
+- **Implementation**: `Hook_BuildGrid_4E7950` (call sites `0x008848B2` and `0x008C2FF8`)
+- **Vanilla bottleneck**: `AIHasBuildableSpaceHeuristic (0x00884820)` scans the entire map build grid (`0x004E7950`), re-evaluating static cliff/water/impassable terrain bits on every cell on every invocation (`11.9 ms/call`, spiking up to `37.7 ms` on 8-player maps).
+- **Acceleration**:
+  - Precomputes an immutable static terrain/cliff passability mask once per map load and combines it with live dynamic occupancy checks + same-tick `(player, template)` memoization (**`2.42×–2.65×` faster**, reducing single-call spikes from `37.7 ms` to `11.4 ms`, verified bit-exact via `BldGrid`).
+
+### 3.10 O(1) Composition Reuse for `AIHasObject` (`0x0089B9F0`) & `AIPowerAdvantage` (`0x0089AE70`)
+- **Implementation**: `Hook_HasObj_89B9F0`, `Hook_PwrAdv_89AE70`
+- Reuses the per-tick lock-free player object/power snapshot across `AIBuildState` heuristic evaluations instead of repeating locked `TheGameLogic` map walks (**`2.2×` faster**, verified bit-exact via `HasObj` and `PwrAdv`).
+
+### 3.11 SSE2 88-Byte Flag-Transition Compare & Listener Filter (`0x006EF5A0`)
+- **Implementation**: `Hook_FlagDiff_6EF5A0` (`0x007A9878`)
+- **Vanilla bottleneck**: Called ~2,000–3,000 times per tick inside `AIUpdateInterface`; copies 88 bytes of `ModelCondition` and `ObjectStatus` flags to the stack (`rep movsd`) and scans global Lua flag-event arrays (`0x005A2750` / `0x005A2850`) even when no flags changed or the unit's template listens to none of those events.
+- **Acceleration**:
+  - Compares all 88 bytes in-place via SSE2 (`_mm_xor_si128`) with zero stack copy, and pre-indexes matching global flag events per `LuaEventList*` (**`4.3×–6.0×` faster** on Corona, **`2.0×`** on Vanilla).
+
+### 3.12 Single-Locomotor Identity Short-Circuit (`0x0073ABC0`)
+- **Implementation**: `Hook_LocomPick_73ABC0` (`0x007DD065`)
+- Short-circuits surface-cell locomotor lookup when `m_curLocomotor != nullptr` and the unit's active locomotor set contains only that exact locomotor (mathematically guaranteed no-op in `0x0070CEB0` + `0x006EF43D`; **`2.2×–2.6×` faster**, ~85% hit rate).
+
+### 3.13 Inline `LuaListenerFilter` for `LuaEventNugget` (`0x00726740`)
+- **Implementation**: `Hook_Nugget726740_FindTpl` (`0x00726760`) + `Hook_Nugget726740_Query` (`0x007267E4`)
+- Chains a stack `PartitionFilter` backed by a 4,096-slot `(LuaEventList*, eventHash)` L1 cache onto `PartitionManager::iterateObjectsInRange`, rejecting dead objects and non-listeners *before* heap vector insertion, distance quicksort (`sortMode = 1`), and `0x005A0060` dispatch (filters out **82%–86%** of candidate objects on Corona PathXF with `0` mismatches).
 
 ---
 
