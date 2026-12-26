@@ -143,23 +143,20 @@ jobs:
 
             《命令与征服：红色警戒 3》（1.12）确定性多核引擎加速器与实时性能分析器，全面兼容 **原版 1.12**、**日冕 Mod** 与 **RA3 战网**（已实测兼容战网 8 人图与阵营拓展）。
 
-            ### 本次更新：v0.1.4 跨机联机确定性热修（P2P Lockstep Hotfix）
-            针对真实双人联机实战日志中定位到的跨机帧同步（Out of Sync）根因，本次发布聚焦于**跨机多线程浮点一致性与对象缓存线程安全**（无性能回退，所有联机玩家请一同升级至 `v0.1.4`）：
-            - **x87 FPU 精度控制字与 SSE `MXCSR` 跨线程强制同步**（`engine/thread_pool.h`）：
-              - 实机确认 Direct3D 9 将主线程硬件 x87 控制字设为 **24-bit 单精度（`0x007F`）**，而此前 Windows 新建的 4 个 Worker 线程默认运行在 **53-bit 双精度（`0x027F`）**；跨机动态窃取任务块时会导致几何/地形计算出现 1-ULP 差异并触发联机不同步。
-              - 现每次 `parallelFor` 派发前捕获主线程 `fnstcw` 与 `_mm_getcsr() & 0xFFC0u`，各 Worker 醒来时对齐 `fldcw` / `_mm_setcsr`（稳态零开销），日志 `MT-Pool` 行现实时打印 `FPU=0x007F MXCSR=0x1F80`。
-            - **主线程预热 `Object` 三重惰性缓存位 `[obj+0x48]`（bit 0 / 1 / 2）**（`engine/RA3RevoEngine.cpp`）：
-              - **Bit 0（`0x007E2920` `getUnitDirectionVector2D`）**：此前被 Worker 里的 `0x006FBE70` (`Object::isOverlapping`) 并发调用，存在 `fsincos` 精度差与无锁 `or [obj+0x48], 1` 竞态。
-              - **Bit 1（`0x007DF6D0` `getHeightAboveTerrain`）**：原版校验 `GetCurrentThreadId() == [0x00D075AC]`，Worker 调用会跳过重算并返回陈旧高度。
-              - **Bit 2（`0x007E2A90` `getHeightAboveTerrainOrWater`）**：原版先置位 `or [esi+48h], 4` 再写 `[esi+5Ch]`，存在并发读旧值窗口。
-              - 现于碰撞窄相与战略寻敌派发 Worker 前，在主线程统一对脏对象完成这 3 个缓存位预热。
-            - **仿真阶段边界护栏**：在 `GameLogicUpdate` / `PartitionUpdate` / `CollisionUpdate` / `TheAIUpdate` / `PathfindUpdate` / `ScriptEngineUpdate` 入口递增 `g_updModStep` 并清空 `g_emptyTgtDisk`，杜绝任何跨阶段状态复用。
-            - **确定性回归验证**：`M2_LightAI`（30.9 万次）+ `M1_CollPileup`（550.5 万次）累计 **581 万+ 次**实机影子比对 **`0` 误差**（全系列累计 **3,000 万+ 次 `0` 误差**），`FPU=0x007F MXCSR=0x1F80` 实机日志确认对齐。
+            ### 本次更新：v0.1.5 紧急崩溃修复 + 引擎模块化重构（建议所有 `v0.1.4` 用户立即升级）
+            - **紧急修复 `v0.1.4` 碰撞预热悬空指针崩溃（UAF）**（`engine/src/opt_collision.cpp`）：
+              - 修复 `v0.1.4` 中 `prewarmObjectCachesMT` 在 `parallelObjMetaChunk` 之前读取未刷新 `g_objMeta[i].obj` 导致的单位阵亡后 `0xC0000005` 闪退问题，现于 `internObjMeta` 同步写入 `.obj` 并在预热循环直接使用 `coll - 0x74`。
+              - 完整保留 `v0.1.4` 全部跨机 P2P 帧同步修复（Worker 强制对齐主线程 x87 `0x007F` + SSE `MXCSR=0x1F80`、主线程预热 `[obj+0x48]` bit 0/1/2、阶段边界 `g_updModStep` 护栏）。
+            - **引擎模块化与可复现测试套件**：
+              - 将单文件 9,000 行引擎拆分为 `engine/src/` 下 11 个独立 C++ 模块与 `OptRegistry`（`RA3REVO_REGISTER_OPT`）扩展接口，新增标准 `engine/CMakeLists.txt` 与零依赖 Python 测试工具 `bench.py`（自动探测游戏路径、校验 PE 指纹与依赖地图、隔离输出至 `benchmarks/runs/`），并将 4 份基准存档归档至 `benchmarks/saves/`。
+            - **实机长窗验收（20s 全套 `OFF + ON + VERIFY=1`）**：
+              - 累计新增 **912 万次**实机影子校验（`M1_CollPileup` `8,573,379` 次 + `M2_LightAI` `546,671` 次），**`0` 崩溃、`0` 误差**，实机日志确认 `FPU=0x007F MXCSR=0x1F80` 与全部 7 个注册优化模块正常生效。
 
-            ### 累计核心性能表现（`F8=OFF → v0.1.4`）
-            - **常规后期分散对局（日冕 3.259 + PathXF，~16.6k 模块 / ~3,000 单位）**：平均帧 **`23.59 → 24.57 FPS`（`+4.2%`）**，单帧 **~1% Low `9.25 → 13.51 FPS`（`+46.1%`）**，最差 **0.1% Low `5.79 → 10.55 FPS`（`+82.2%`）**
-            - **高密度兵团挤压专项压测（原版 1.12）**：平均帧 **`9.08 → 22.73 FPS`（`2.50×`）**（`stress_seed_origin` `3.69×`），**2s P10 Low `7.58 → 21.61 FPS`（`2.85×`）**，单帧 **~1% Low `4.99 → 16.10 FPS`（`3.23×`）**
-            - **轻负载回归哨兵（`M2_LightAI`）**：`30.04 → 30.04 FPS`（`1.00×`），自适应多核阈值保证轻场景零退化
+            ### 实测性能说明（区分真实常规对局与合成碰撞压测）
+            - **真实分散后期对局（主要参考指标，日冕 3.259 + PathXF，~16.6k 模块 / ~3,000 单位 / ~950 碰撞对）**：
+              - 平均帧 **`23.59 → 24.57 FPS`（`+4.2%`）**，单帧 **~1% Low `9.25 → 13.51 FPS`（`+46.1%`）**，最差 **0.1% Low `5.79 → 10.55 FPS`（`+82.2%`）**（主要消除 `BuildGrid` / `TheAI` 周期性卡顿尖峰）
+            - **常规轻负载回归哨兵（`M2_LightAI`）**：`29.90 → 30.18 FPS`（`1.01×`，满帧无退化）
+            - **合成窄口堵车极端压测（仅作碰撞剪枝上限参考，不代表常规开阔图对局）**：`seed_origin_phase3`（~5.5 万重叠碰撞对）平均帧 `2.50×–2.65×`（`stress_seed_origin` `3.69×`）；该场景人为将大量地面载具塞在窄口挤死，碰撞占比远高于真实实战。
 
             ### 使用方法
             1. 下载并解压 **`RA3Revo-${{ steps.pkg.outputs.tag }}-win-x86.zip`**。
@@ -174,23 +171,20 @@ jobs:
 
             Deterministic multi-core engine accelerator and real-time profiler for **Command & Conquer: Red Alert 3 (1.12)** — compatible with **Vanilla 1.12**, **Corona Mod**, and **RA3BattleNet** (including 8-player maps and Faction Expansion).
 
-            ### What's New in v0.1.4 — Cross-Machine Multiplayer Determinism Hotfix
-            Fixes the root causes of cross-machine P2P Lockstep Out-of-Sync (OOS) diagnosed from real multiplayer telemetry logs (zero performance regression; all multiplayer peers should update to `v0.1.4` together):
-            - **Bit-Exact x87 FPU Control Word & SSE `MXCSR` Sync Across Workers** (`engine/thread_pool.h`):
-              - Confirmed live that Direct3D 9 sets RA3's Main Thread x87 FPU precision to **24-bit single precision (`0x007F`)**, while Windows worker threads previously defaulted to **53-bit double precision (`0x027F`)**, causing 1-ULP divergence under dynamic work stealing across different CPUs.
-              - `WorkerPool::parallelFor` now captures Main Thread `fnstcw` and `_mm_getcsr() & 0xFFC0u` before waking workers and syncs `fldcw` / `_mm_setcsr` on each worker when changed (zero steady-state overhead; logged live on `MT-Pool` as `FPU=0x007F MXCSR=0x1F80`).
-            - **Main-Thread Pre-Warming of `Object` Lazy Cache Bits `[obj+0x48]` (bits 0 / 1 / 2)** (`engine/RA3RevoEngine.cpp`):
-              - **Bit 0 (`0x007E2920` `getUnitDirectionVector2D`)**: Previously called concurrently from worker `0x006FBE70` (`Object::isOverlapping`), risking `fsincos` precision skew and non-atomic `or [obj+0x48], 1` races.
-              - **Bit 1 (`0x007DF6D0` `getHeightAboveTerrain`)**: Checks `GetCurrentThreadId() == [0x00D075AC]`; calling from a worker skipped recomputation and returned stale height.
-              - **Bit 2 (`0x007E2A90` `getHeightAboveTerrainOrWater`)**: Sets bit 2 before storing `[esi+5Ch]`, creating a stale-read race window.
-              - All 3 cache bits are now pre-warmed on the Main Thread for dirty objects before dispatching collision or tactical targeting workers.
-            - **Phase-Boundary Hygiene Guard**: Increments `g_updModStep` and resets `g_emptyTgtDisk` at the entry of `GameLogicUpdate`, `PartitionUpdate`, `CollisionUpdate`, `TheAIUpdate`, `PathfindUpdate`, and `ScriptEngineUpdate`.
-            - **Regression Verification**: **5.81M+** new live shadow checks (`M2_LightAI` `309k` + `M1_CollPileup` `5.505M`, **30M+** cumulative) with **0 mismatches** and live `FPU=0x007F MXCSR=0x1F80` confirmation.
+            ### What's New in v0.1.5 — Critical Crash Hotfix & Modular Engine Architecture (All `v0.1.4` Users Should Upgrade)
+            - **Fixed Critical Use-After-Free Crash Introduced in `v0.1.4`** (`engine/src/opt_collision.cpp`):
+              - Fixed a `0xC0000005` crash when units died during collision narrow-phase: `prewarmObjectCachesMT` previously read stale `g_objMeta[i].obj` pointers from the prior frame before `parallelObjMetaChunk` refreshed them. Now `internObjMeta` writes `.obj` immediately and pre-warming uses `coll - 0x74` directly.
+              - Retains all `v0.1.4` cross-machine P2P lockstep fixes (worker x87 `0x007F` + SSE `MXCSR=0x1F80` sync, Main-Thread `[obj+0x48]` bit 0/1/2 pre-warming, phase-boundary `g_updModStep` guard).
+            - **Modular C++ Engine & Isolated Test Harness**:
+              - Split the 9,000-line monolith into 11 cohesive modules under `engine/src/` with a clean `OptRegistry` (`RA3REVO_REGISTER_OPT`) extension API, added `engine/CMakeLists.txt` + zero-dependency Python CLI `bench.py` (`setup`/`doctor`/`verify`/`run` with PE verification, required-map checks, and isolated `benchmarks/runs/`), and committed the 4 reference saves in `benchmarks/saves/`.
+            - **20s Full Verification (`OFF + ON + VERIFY=1`)**:
+              - **9.12M** new live shadow checks (`M1_CollPileup` `8,573,379` + `M2_LightAI` `546,671`) with **0 crashes** and **0 mismatches**, live `FPU=0x007F MXCSR=0x1F80` and `Modules=7` confirmed.
 
-            ### Cumulative Measured Performance (`F8=OFF → v0.1.4`)
-            - **Corona Mod 3.259 + PathXF Late-Game (~16.6k modules / ~3,000 units)**: Avg **`23.59 → 24.57 FPS` (`+4.2%`)**, **~1% Low `9.25 → 13.51 FPS` (`+46.1%`)**, **0.1% Low `5.79 → 10.55 FPS` (`+82.2%`)**
-            - **High-Density Army Collision Stress (Vanilla 1.12)**: Avg **`9.08 → 22.73 FPS` (`2.50×`)** (`stress_seed_origin` `3.69×`), **2s P10 Low `7.58 → 21.61 FPS` (`2.85×`)**, **~1% Low `4.99 → 16.10 FPS` (`3.23×`)**
-            - **Light-Load AI Guard (`M2_LightAI`)**: `30.04 → 30.04 FPS` (`1.00×`, zero light-load overhead via adaptive MT threshold)
+            ### Measured Performance (Real Dispersed Gameplay vs Synthetic Collision Stress)
+            - **Real Dispersed Late-Game (Primary Metric — Corona Mod 3.259 + PathXF, ~16.6k modules / ~3,000 units / ~950 pairs)**:
+              - Avg **`23.59 → 24.57 FPS` (`+4.2%`)**, **~1% Low `9.25 → 13.51 FPS` (`+46.1%`)**, **0.1% Low `5.79 → 10.55 FPS` (`+82.2%`)** (driven mainly by eliminating `BuildGrid` / `TheAI` stutter spikes)
+            - **Light-Load AI Guard (`M2_LightAI`)**: `29.90 → 30.18 FPS` (`1.01×`, zero regression at 30 FPS cap)
+            - **Synthetic Chokepoint Jam Stress Test (Collision Upper Bound Only — NOT typical open-map gameplay)**: `seed_origin_phase3` (~55k overlapping jammed pairs) sees `2.50×–2.65×` Avg FPS (`stress_seed_origin` `3.69×`) because vehicles are artificially packed into chokepoints where collision pruning dominates far more than in open-map matches.
 
             ### Usage
             1. Download and extract **`RA3Revo-${{ steps.pkg.outputs.tag }}-win-x86.zip`**.
