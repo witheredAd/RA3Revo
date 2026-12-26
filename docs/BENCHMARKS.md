@@ -30,19 +30,19 @@ All benchmarks below were run in the **same session** with the game window in th
 | **Avg 2s-Window Worst Logic Spike** | `106.9 → 79.3 ms` | **`109.8 → 68.7 ms`** | **`-10.6 ms` lower peak stutter** |
 | **`TheAI::update` Max Single-Tick Spike** | `78.0 → 45.2 ms` (`1.73×`) | **`101.1 → 35.9 ms`** (**`2.82×`**) | **`-9.3 ms` lower AI spike** |
 
-**Per-Release Normalized Contribution on `corona_pathxf_seed2` (normalized to `v0.1.3` `84.81 ms/tick` baseline; 18 tracked functions `11.57 → 6.64 ms/tick`, `+4.94 ms/tick` total saved):**
-- **`v0.1.0`** (`Coll_Stage1/3`, `Team_Update`, `Squad_70CAC0`, `Path_69C160/690680`): `+0.40 ms/tick` (**8%** of tracked savings)
-- **`v0.1.1`** (`AIBld_Score` v1, `AIStrat_Target`): `+0.54 ms/tick` (**11%** of tracked savings)
-- **`v0.1.2`** (`BuildGrid` static mask `2.65×`, `FlagDiff` `4.67×`, `AIHasObj` v1 `2.20×`, `LocomPick` `2.25×`, `AIPwrAdv` v1 `2.23×`, `NuggetEvt` `1.03×`): **`+3.57 ms/tick`** (**72%** of tracked savings)
-- **`v0.1.3`** (Incremental over `v0.1.2`: `AIHasObj` `2.20× → 13.23×` `+0.24 ms`, `BuildGrid` `Cb_C5F100` early-stop `2.65× → 2.97×` `+0.07 ms`, `AIMicro_Sensor` `1.20×` `+0.06 ms`, `AIStrat_Cent` `19.58×` `+0.03 ms`, `TgtFind`/`TgtSupp`/`Score`/`PwrAdv` `+0.05 ms`): **`+0.45 ms/tick`** tracked (**9%**) + **`-10.6 ms` average worst-frame spike reduction** (`~1% Low` `11.79 → 13.51 FPS`)
+**Per-Release Normalized Contribution on `corona_pathxf_seed2` (normalized to `v0.1.3` `84.81 ms/tick` baseline; 18 tracked functions `11.57 → 6.64 ms/tick`, `-4.94 ms/tick` total reduction):**
+- **`v0.1.0`** (`Coll_Stage1/3`, `Team_Update`, `Squad_70CAC0`, `Path_69C160/690680`): `-0.40 ms/tick` (**8%** of tracked reduction)
+- **`v0.1.1`** (`AIBld_Score` v1, `AIStrat_Target`): `-0.54 ms/tick` (**11%** of tracked reduction)
+- **`v0.1.2`** (`BuildGrid` static mask `2.65×`, `FlagDiff` `4.67×`, `AIHasObj` v1 `2.20×`, `LocomPick` `2.25×`, `AIPwrAdv` v1 `2.23×`, `NuggetEvt` `1.03×`): **`-3.57 ms/tick`** (**72%** of tracked reduction)
+- **`v0.1.3`** (Incremental over `v0.1.2`: `AIHasObj` `2.20× → 13.23×` `-0.24 ms`, `BuildGrid` `Cb_C5F100` early-stop `2.65× → 2.97×` `-0.07 ms`, `AIMicro_Sensor` `1.20×` `-0.06 ms`, `AIStrat_Cent` `19.58×` `-0.03 ms`, `TgtFind`/`TgtSupp`/`Score`/`PwrAdv` `-0.05 ms`): **`-0.45 ms/tick`** tracked (**9%**) and **`-10.6 ms` average worst-frame spike** (`~1% Low` `11.79 → 13.51 FPS`)
 
 ### Benchmark B: Chokepoint Army Collision Stress Suite (`M1_CollPileup` — `seed_origin_phase3.RA3Skirmish`)
 - **Automated `engine/eval_suite.ps1 -Scenario M1_CollPileup` (`v0.1.3`, `scorecard_20261225_230331.md`)**:
   - **Avg FPS**: `9.08 → 22.73 FPS` (**`2.50×`**; steady-state 2s avg `8.73 → 22.98 FPS`, `2.63×`)
   - **Low FPS**: 2s P10 Low **`7.58 → 21.61 FPS` (`2.85×`)**, single-frame ~1% Low **`4.99 → 16.10 FPS` (`3.23×`)**, worst-frame 0.1% Low **`3.24 → 5.77 FPS` (`1.78×`)**
   - **`TheAI::update`**: `10.92 → 5.57 ms/tick` (**`1.96×`**) with `0.33 ms/tick` 5-core pre-pass wall time
-  - **Verification**: **`9,389,323` live shadow checks, `0` mismatches** (`Coll_Stage3_NarrowMT` `6.05×`, `AIStrat_Cent_89D590` **`36.15×`**, `AIHasObj_89B9F0` **`30.93×`**, `AIBld_Score_8939C0` **`3.14×`**, `TgtFind_836A80` **`1.41×`** `+1.25 ms/tick`, `AIMicro_Sensor_8C6780` **`1.02×`**)
-  - **Incremental `v0.1.3` over `v0.1.2` on `M1`**: **`+1.31 ms/tick`** net (`TgtFind` `+1.25 ms` + 5-core AI pre-pass `+0.39 ms` minus `0.33 ms` pool wall; `21.24 → 22.73 FPS`), while `v0.1.0` accounts for `~90%` (`+118.5 ms/tick`) and `v0.1.1` accounts for `~4.1%` (`+5.43 ms/tick`) of the `2.50×` pileup gain.
+  - **Verification**: **`9,389,323` live shadow checks, `0` mismatches** (`Coll_Stage3_NarrowMT` `6.05×`, `AIStrat_Cent_89D590` **`36.15×`**, `AIHasObj_89B9F0` **`30.93×`**, `AIBld_Score_8939C0` **`3.14×`**, `TgtFind_836A80` **`1.41×`** `-1.25 ms/tick`, `AIMicro_Sensor_8C6780` **`1.02×`**)
+  - **Incremental `v0.1.3` over `v0.1.2` on `M1`**: **`-1.31 ms/tick`** net (`TgtFind` `-1.25 ms`, 5-core AI pre-pass `-0.39 ms`, pool wall `+0.33 ms`; `21.24 → 22.73 FPS`), while `v0.1.0` accounts for `~90%` (`-118.5 ms/tick`) and `v0.1.1` accounts for `~4.1%` (`-5.43 ms/tick`) of the `2.50×` pileup gain.
 
 ### Benchmark C: Light-Load AI Regression Guard (`M2_LightAI` — `m2_aibuild_seed.RA3Skirmish`)
 - **Automated `engine/eval_suite.ps1 -Scenario M2_LightAI` (`v0.1.3`, `scorecard_20261225_225803.md`)**:

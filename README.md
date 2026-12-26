@@ -40,10 +40,10 @@ Normalized to the `v0.1.3` baselines using measured per-function speedups (`OFF 
 
 | Release | New / Upgraded Engine Layers | Corona Late-Game (`corona_pathxf_seed2`, `84.8 ms/tick` base) | `M1` Pileup Stress (`seed_origin_phase3`, `220.3 ms/tick` base) |
 |---|---|---|---|
-| **`v0.1.0`** | 5-core Collision Stage 1/3 + `Squad70CAC0` + `Path_69C160/690680` + `Team::update` | `+0.40 ms/tick` (**8%** of tracked savings) | **`+118.5 ms/tick`** (**~90%** of total savings; main pileup breakthrough) |
-| **`v0.1.1`** | 5-core `AIStrat_Target` + lock-free `AIBld_Score` composition cache | `+0.54 ms/tick` (**11%** of tracked savings) | `+5.43 ms/tick` (**~4.1%**) |
-| **`v0.1.2`** | `BuildGrid` static mask + `FlagDiff` + `LocomPick` + `NuggetEvt` + `HasObj`/`PwrAdv` v1 | **`+3.57 ms/tick`** (**72%** of tracked savings; ~1% Low `9.21 → 11.79 FPS`) | `+0.32 ms/tick` (**~0.2%**) |
-| **`v0.1.3`** | 5-core `TheAI` pre-pass + `BuildGrid` `Cb_C5F100` early-stop + `AIStrat_Cent` + `AIHasObj` v2 + implicit QuadTree `TgtFind`/`TgtSupp`/`AIMicro_Sensor` | **`+0.45 ms/tick`** tracked (**9%**) + **`-10.6 ms` worst-frame spike reduction** (`~1% Low` `11.79 → 13.51 FPS`, **`+14.6%` over `v0.1.2`**; Avg FPS `+2.4%` over `v0.1.2`) | **`+1.31 ms/tick`** net (`TgtFind` `+1.25 ms`, `AI` pre-pass `+0.39 ms` minus `0.33 ms` pool wall; `21.24 → 22.73 FPS`) |
+| **`v0.1.0`** | 5-core Collision Stage 1/3 + `Squad70CAC0` + `Path_69C160/690680` + `Team::update` | `-0.40 ms/tick` (**8%** of tracked reduction) | **`-118.5 ms/tick`** (**~90%** of total reduction; main pileup breakthrough) |
+| **`v0.1.1`** | 5-core `AIStrat_Target` + lock-free `AIBld_Score` composition cache | `-0.54 ms/tick` (**11%** of tracked reduction) | `-5.43 ms/tick` (**~4.1%**) |
+| **`v0.1.2`** | `BuildGrid` static mask + `FlagDiff` + `LocomPick` + `NuggetEvt` + `HasObj`/`PwrAdv` v1 | **`-3.57 ms/tick`** (**72%** of tracked reduction; ~1% Low `9.21 → 11.79 FPS`) | `-0.32 ms/tick` (**~0.2%**) |
+| **`v0.1.3`** | 5-core `TheAI` pre-pass + `BuildGrid` `Cb_C5F100` early-stop + `AIStrat_Cent` + `AIHasObj` v2 + implicit QuadTree `TgtFind`/`TgtSupp`/`AIMicro_Sensor` | **`-0.45 ms/tick`** tracked (**9%**) and **`-10.6 ms` worst-frame spike** (`~1% Low` `11.79 → 13.51 FPS`, **`+14.6%` over `v0.1.2`**; Avg FPS `+2.4%` over `v0.1.2`) | **`-1.31 ms/tick`** net (`TgtFind` `-1.25 ms`, `AI` pre-pass `-0.39 ms`, pool wall `+0.33 ms`; `21.24 → 22.73 FPS`) |
 | **`v0.1.4`** | **Cross-Machine P2P Lockstep Hotfix**: worker x87 FPU CW (`0x007F`) + `MXCSR` sync, Main-Thread `[obj+0x48]` bit 0/1/2 pre-warm (`0x7E2920`/`0x7DF6D0`/`0x7E2A90`), phase-boundary `g_updModStep` guard | Determinism hotfix (zero perf regression; eliminates cross-CPU 1-ULP & lazy-cache OOS) | Determinism hotfix (`5.81M+` live checks, `0` mismatches, `FPU=0x007F`) |
 
 ### Per-Function Optimization Speedup
