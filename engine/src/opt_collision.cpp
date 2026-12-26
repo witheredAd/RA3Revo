@@ -46,6 +46,7 @@ inline uint16_t internObjMeta(uintptr_t coll) {
             if (g_objMetaCount >= MAX_OBJ_META) return 0xFFFFu;
             uint16_t idx = static_cast<uint16_t>(g_objMetaCount++);
             g_objMeta[idx].coll = coll;
+            g_objMeta[idx].obj  = coll - 0x74u;
             s.coll = coll;
             s.gen  = g_objMetaGen;
             s.idx  = idx;
@@ -1387,7 +1388,8 @@ void __fastcall Hook_CollisionUpdate(void* self, void*) {
             // Pre-warm Object lazy caches ([obj+0x48] bits 0/1/2: dir2D + terrain/water heights)
             // on Main Thread BEFORE waking workers (eliminates 0x7E2920/0x7DF6D0/0x7E2A90 cross-thread races!).
             for (uint32_t i = 0; i < nMetas; ++i) {
-                prewarmObjectCachesMT(g_objMeta[i].obj);
+                uintptr_t coll = g_objMeta[i].coll;
+                if (coll) prewarmObjectCachesMT(coll - 0x74u);
             }
             uint32_t nMetaChunks = std::min<uint32_t>(g_pool.workerCount() + 1u, (nMetas + 63u) / 64u);
             uint32_t nChunks = std::min<uint32_t>(g_pool.workerCount() + 1u, (nJobs + 63u) / 64u);

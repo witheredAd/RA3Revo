@@ -516,9 +516,11 @@ def run_single_capture(
         # Capture warmup + measurement duration
         total_wait = warmup_sec + duration_sec
         t_cap_end = time.monotonic() + total_wait
+        early_exit_code: int | None = None
         while time.monotonic() < t_cap_end:
-            if proc.poll() is not None:
-                print(f"  [{stage_label}] [WARN] ra3_1.12.game exited early during capture.")
+            rc = proc.poll()
+            if rc is not None:
+                early_exit_code = rc
                 break
             time.sleep(0.5)
     finally:
@@ -536,6 +538,13 @@ def run_single_capture(
         shutil.move(str(LIVE_LOG_PATH), str(out_log))
     if LIVE_CSV_PATH.is_file():
         shutil.move(str(LIVE_CSV_PATH), str(out_csv))
+
+    if out_log.is_file():
+        txt = out_log.read_text(encoding="utf-8", errors="ignore")
+        if "[RA3REVO CRASH CAUGHT]" in txt:
+            raise RuntimeError(f"[{stage_label}] CRASH detected in {out_log} (exit_code={early_exit_code})!")
+    if early_exit_code is not None and early_exit_code != 0:
+        raise RuntimeError(f"[{stage_label}] ra3_1.12.game exited prematurely with code {early_exit_code} (see {out_log})!")
 
     return parse_profile_log(out_log)
 
