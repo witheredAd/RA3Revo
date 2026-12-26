@@ -33,7 +33,7 @@ $ErrorActionPreference = "Stop"
 
 $EngineDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot  = Split-Path -Parent $EngineDir
-if (-not $SaveFile) { $SaveFile = Join-Path $RepoRoot "benchmarks\seed_origin_phase3.RA3Skirmish" }
+if (-not $SaveFile) { $SaveFile = Join-Path $RepoRoot "benchmarks\saves\seed_origin_phase3.RA3Skirmish" }
 if (-not $GameExe -or -not $SkuDef) {
     $ra3Dir = $env:RA3_DIR
     if (-not $ra3Dir) {

@@ -6,20 +6,20 @@
 *.exp
 *.pdb
 *.ilk
+engine/_obj/
+build/
 
-# Runtime profiler logs & benchmark captures
+# Runtime profiler logs & isolated benchmark runs
 engine/ra3revo_profile.log
 engine/ra3revo_frames.csv
 engine/ra3revo_*.flag
+benchmarks/local.json
+benchmarks/runs/
+benchmarks/maps/
 benchmarks/*.log
 benchmarks/*.csv
 benchmarks/scorecard_*.md
 benchmarks/*.RA3Replay
-benchmarks/*.RA3Skirmish
-!benchmarks/seed_origin_phase3.RA3Skirmish
-!benchmarks/stress_seed_origin.RA3Skirmish
-!benchmarks/m2_aibuild_seed.RA3Skirmish
-!benchmarks/corona_pathxf_seed2.RA3Skirmish
 
 # Python cache
 __pycache__/

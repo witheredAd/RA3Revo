@@ -101,8 +101,10 @@ Outputs `engine\RA3RevoEngine.dll` and `engine\ra3revo_inject.exe`, then double-
 
 | Document | Audience | Contents |
 |---|---|---|
-| **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Engine modders & reviewers | Reverse-engineered hooks, 5-core collision & AI pipelines, equivalence proofs, RA3BattleNet/Corona compatibility, and determinism audit |
-| **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)** | Developers & testers | Multi-map per-function scorecards, Corona symmetric sandwich results, `eval_suite.ps1`, `test_determinism.ps1`, and stress-map generator |
+| **[docs/TESTING.md](docs/TESTING.md)** | Testers & contributors | Zero-hardcoded-path setup (`python bench.py setup/doctor/verify/run`), isolated `benchmarks/runs/`, map generation, and Corona Auto-ABV |
+| **[docs/CONTRIBUTING.md](docs/CONTRIBUTING.md)** | Engine developers | Modular `engine/src/` layout, MSVC/CMake build instructions, and step-by-step `OptRegistry` (`RA3REVO_REGISTER_OPT`) hook interface |
+| **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Engine modders & reviewers | Reverse-engineered hooks, 5-core collision & AI pipelines, equivalence proofs, RA3BattleNet/Corona compatibility, and P2P determinism audit |
+| **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)** | Developers & testers | Multi-map per-function scorecards, Corona symmetric sandwich results, and historical progression logs |
 
 ---
 
@@ -110,15 +112,30 @@ Outputs `engine\RA3RevoEngine.dll` and `engine\ra3revo_inject.exe`, then double-
 
 ```text
 RA3Revo/
-├── engine/              # Native x86 C++ DLL, loader, build & evaluation scripts
-│   ├── RA3RevoEngine.cpp    # Core hooks, 5-core collision/AI, shadow verifier, Auto-ABV
-│   ├── ra3_offsets.h        # Verified Red Alert 3 1.12 vtable/call-site offsets
-│   ├── thread_pool.h        # C6-friendly WaitOnAddress worker pool
-│   ├── eval_suite.ps1       # Multi-map per-function benchmark & coverage-gated verifier
-│   ├── test_determinism.ps1 # Automated live byte-exact shadow determinism self-test
-│   └── bench_auto.ps1       # Automated A/B benchmark runner & analyzer
-├── docs/                # Deep-dive architecture & benchmark docs
-├── benchmarks/          # Suite manifest, reference stress savegames & archived telemetry
-├── make_stress_map.py   # Native-script 6-player stress-test map generator
-└── ra3_map_io.py        # Lossless RA3 .map RefPack / CkMp chunk I/O
+├── bench.py                 # Unified Python 3 test & benchmark CLI (setup / doctor / verify / run)
+├── make_stress_map.py       # Native-script 6-player benchmark map generator
+├── ra3_map_io.py            # Lossless RA3 .map RefPack / CkMp chunk I/O
+├── engine/                  # Modular Win32 x86 C++ DLL, loader & build files
+│   ├── build.ps1                # Parallel /MP MSVC x86 build (auto-discovers src/*.cpp)
+│   ├── CMakeLists.txt           # Standard CMake Win32 x86 build
+│   ├── ra3_offsets.h            # Verified Red Alert 3 1.12 vtable/call-site offsets
+│   ├── thread_pool.h            # C6-friendly WaitOnAddress worker pool + x87/MXCSR sync
+│   ├── ra3revo_inject.cpp       # Standalone runtime DLL injector
+│   └── src/
+│       ├── opt_registry.h/.cpp      # PatchContext + OptModuleDesc + RA3REVO_REGISTER_OPT
+│       ├── engine_core.h/.cpp       # Timers, telemetry, reversible patcher, VEH crash logger
+│       ├── dll_main.cpp             # Binary check, lifecycle hooks, DllMain
+│       ├── profiler_xray.h/.cpp     # Profiler hooks, RA3REVO_XRAY=1 probes, Auto-ABV
+│       ├── opt_collision.cpp        # 5-core Collision Stage 1/3 + ObjCollMeta
+│       ├── opt_pathfind.cpp         # Team SSE2 + Squad 0x70CAC0 + Pathfind 0x69C160/0x690680
+│       ├── opt_ai_strategy.cpp      # 5-core AIStrat_Target + lock-free AIStrat_Cent
+│       ├── opt_ai_build.cpp         # 5-core TheAI pre-pass + Score/PwrAdv/HasObj
+│       ├── opt_build_grid.cpp       # 4-layer 5-core BuildGrid + Cb_C5F100 early-stop
+│       ├── opt_unit_events.cpp      # FlagDiff + LocomPick + LuaEventNugget filter
+│       └── opt_spatial_target.cpp   # Implicit QuadTree broadphase + AIMicro_Sensor
+├── benchmarks/
+│   ├── suite_manifest.json      # Per-scenario targets, required maps & coverage gates
+│   ├── saves/                   # Tracked reference .RA3Skirmish benchmark savegames
+│   └── runs/                    # [gitignored] Isolated per-run logs, CSVs & scorecards
+└── docs/                    # Testing, contributing, architecture & benchmark guides
 ```

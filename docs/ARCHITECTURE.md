@@ -1,6 +1,6 @@
 # RA3Revo Engine Architecture & Determinism Audit Guide
 
-This document explains every runtime modification performed by `engine/RA3RevoEngine.cpp` against `ra3_1.12.game` (PE timestamp `0x4A53BB67`, image base `0x00400000`, `SizeOfImage = 0x0093B000`) and why every `F8` optimization is **100% bit-exact deterministic**.
+This document explains every runtime modification performed by the modular `RA3RevoEngine.dll` (`engine/src/*.cpp`, see **[docs/CONTRIBUTING.md](CONTRIBUTING.md)** for the `OptRegistry` module layout) against `ra3_1.12.game` (PE timestamp `0x4A53BB67`, image base `0x00400000`, `SizeOfImage = 0x0093B000`) and why every `F8` optimization is **100% bit-exact deterministic**.
 
 ---
 
@@ -24,7 +24,7 @@ Because hooks target `ra3_1.12.game` vtables and verified call sites rather than
 ## 3. The 18 Bit-Exact Equivalent Optimizations (`F8`)
 
 ### 3.1 5-Core `CollisionManager` Stage 1 Reset (`0x00998010`)
-- **Implementation**: `parallelStage1ResetChunk` + `runParallelStage1Reset` (`engine/RA3RevoEngine.cpp`)
+- **Implementation**: `parallelStage1ResetChunk` + `runParallelStage1Reset` (`engine/src/opt_collision.cpp`)
 - **Vanilla bottleneck**: Single-threaded traversal across all `1,171` (`0x493`) collision hash buckets resetting `pair->state (+0x10) = 0` and unlinking dead nodes into `[inner + 0xC05C]`.
 - **Acceleration**:
   - Partitions the `1,171` buckets into 5 disjoint ranges across 4 `WaitOnAddress` workers + Main Thread.

@@ -1,5 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $engDir = $PSScriptRoot
+$srcDir = Join-Path $engDir 'src'
+$objDir = Join-Path $engDir '_obj'
 $batPath = Join-Path $engDir '_do_build.bat'
 
 function Find-VcVars32 {
@@ -32,17 +34,25 @@ if (-not $vcvars) {
     throw "Cannot locate Visual Studio x86 toolchain (vcvars32.bat). Install MSVC Build Tools or set VCVARS32."
 }
 
+$srcFiles = @(Get-ChildItem -Path $srcDir -Filter '*.cpp' | Sort-Object Name | ForEach-Object { "src\$($_.Name)" })
+if ($srcFiles.Count -eq 0) {
+    throw "No .cpp files found under $srcDir"
+}
+$srcArgs = $srcFiles -join ' '
+
+New-Item -ItemType Directory -Force -Path $objDir | Out-Null
+
 $bat = @"
 @echo off
 call "$vcvars" >nul
 if errorlevel 1 exit /b 1
 cd /d "$engDir"
-cl.exe /nologo /utf-8 /O2 /EHsc /MT /W3 /std:c++17 /LD RA3RevoEngine.cpp /Fe:RA3RevoEngine.dll /link /SUBSYSTEM:WINDOWS winmm.lib user32.lib synchronization.lib
+cl.exe /nologo /MP /utf-8 /O2 /EHsc /MT /W3 /std:c++17 /I"." /I"src" /LD /Fo"_obj\\" $srcArgs /Fe:RA3RevoEngine.dll /link /SUBSYSTEM:WINDOWS winmm.lib user32.lib synchronization.lib
 if errorlevel 1 exit /b 1
-cl.exe /nologo /utf-8 /O2 /EHsc /MT /W3 /std:c++17 ra3revo_inject.cpp /Fe:ra3revo_inject.exe /link /SUBSYSTEM:CONSOLE
+cl.exe /nologo /utf-8 /O2 /EHsc /MT /W3 /std:c++17 /Fo"_obj\\" ra3revo_inject.cpp /Fe:ra3revo_inject.exe /link /SUBSYSTEM:CONSOLE
 if errorlevel 1 exit /b 1
-del /q *.obj *.exp *.lib 2>nul
-echo [BUILD OK] RA3RevoEngine.dll + ra3revo_inject.exe
+del /q *.exp *.lib 2>nul
+echo [BUILD OK] RA3RevoEngine.dll ($($srcFiles.Count) modules) + ra3revo_inject.exe
 "@
 
 Set-Content -Path $batPath -Value $bat -Encoding ASCII
@@ -53,6 +63,7 @@ try {
     }
 } finally {
     Remove-Item $batPath -ErrorAction SilentlyContinue
+    Remove-Item $objDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 Get-Item "$engDir\RA3RevoEngine.dll", "$engDir\ra3revo_inject.exe" | Select-Object Name, Length, LastWriteTime

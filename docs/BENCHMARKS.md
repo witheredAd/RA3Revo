@@ -111,10 +111,11 @@ Load: ~13,700 `UpdateModule`s, ~39,000 collision pairs (`Frame 4958` vs `Frame 4
 - 5-core AI tactical targeting (`0x008C8E60` / `0x0089BF30`) pointer-exact parity (`StratTgt`)
 - `AIBuildMgr` template scoring (`0x008939C0`) bit-exact IEEE-754 float parity (`BldScore`)
 
-**Run it yourself:**
+**Run it yourself (recommended unified CLI — see [docs/TESTING.md](TESTING.md)):**
 ```powershell
-powershell -ExecutionPolicy Bypass -File engine\test_determinism.ps1 -SaveFile benchmarks\seed_origin_phase3.RA3Skirmish -DurationSec 25
+python bench.py verify M2_LightAI M1_CollPileup
 ```
+*(Or via legacy PowerShell script: `powershell -ExecutionPolicy Bypass -File engine\test_determinism.ps1 -SaveFile benchmarks\saves\seed_origin_phase3.RA3Skirmish -DurationSec 25`)*
 
 Latest verified result (commit `9e2d561`, `v0.1.1`):
 ```text
@@ -138,7 +139,7 @@ Setting `RA3REVO_STRESS_TOGGLE=1` automatically toggles `F8` every 3 simulation 
 
 - **Mode A — Vanilla Auto-Run**: Launches a `.RA3Skirmish` savegame, injects `RA3RevoEngine.dll`, captures telemetry for N seconds, closes cleanly, and archives CSV/log to `benchmarks\`:
   ```powershell
-  powershell -ExecutionPolicy Bypass -File engine\bench_auto.ps1 -SaveFile benchmarks\seed_origin_phase3.RA3Skirmish -DurationSec 20 -Tag my_run
+  powershell -ExecutionPolicy Bypass -File engine\bench_auto.ps1 -SaveFile benchmarks\saves\seed_origin_phase3.RA3Skirmish -DurationSec 20 -Tag my_run
   ```
 - **Mode B — Corona Mod Attach (`-AttachOnly`)**: Waits for an already-running `ra3_1.12.game` launched by CoronaLauncher, injects, and captures N seconds without closing the game.
 - **Mode C — Offline A/B Compare (`-ReportOnly ... -CompareWith ...`)**: Compares two archived CSVs and prints FPS, SimHz, and subsystem `%Wall` deltas.
@@ -147,11 +148,11 @@ Setting `RA3REVO_STRESS_TOGGLE=1` automatically toggles `F8` every 3 simulation 
 
 ## 6. Included Benchmark Savegames & Stress-Test Map Generator (`make_stress_map.py`)
 
-All 4 reference `.RA3Skirmish` benchmark savegames are included directly in `benchmarks/`:
-- `benchmarks/seed_origin_phase3.RA3Skirmish` — `M1_CollPileup` chokepoint collision stress (`RA3Revo_StressBench`)
-- `benchmarks/stress_seed_origin.RA3Skirmish` — Heavy spawn army collision stress (`RA3Revo_StressBench`)
-- `benchmarks/m2_aibuild_seed.RA3Skirmish` — `M2_LightAI` 6-AI light-load regression guard (`RA3Revo_M2_AIBuildFull`)
-- `benchmarks/corona_pathxf_seed2.RA3Skirmish` — `M4_CoronaReal` Corona Mod 3.259 + PathXF dispersed late-game save (requires Corona Mod 3.259 & `[COR]冈格尼尔1.4_PathXF` map installed locally)
+All 4 reference `.RA3Skirmish` benchmark savegames are included directly in `benchmarks/saves/`:
+- `benchmarks/saves/seed_origin_phase3.RA3Skirmish` — `M1_CollPileup` chokepoint collision stress (`RA3Revo_StressBench`)
+- `benchmarks/saves/stress_seed_origin.RA3Skirmish` — `M1b_HeavySpawn` heavy wave spawn collision stress (`RA3Revo_StressBench`)
+- `benchmarks/saves/m2_aibuild_seed.RA3Skirmish` — `M2_LightAI` 6-AI light-load regression guard (`RA3Revo_M2_AIBuildFull`)
+- `benchmarks/saves/corona_pathxf_seed2.RA3Skirmish` — `M4_CoronaReal` Corona Mod 3.259 + PathXF dispersed late-game save (requires Corona Mod 3.259 & `[COR]冈格尼尔1.4_PathXF` map installed locally)
 
 Before loading the 3 Vanilla savegames on a new machine, generate the corresponding custom benchmark maps from your local `MapsMultiplayer.big` via `make_stress_map.py` (backed by `ra3_map_io.py` for lossless RA3 `RefPack` / `CkMp` chunk I/O, zero redistributed EA map assets):
 ```powershell

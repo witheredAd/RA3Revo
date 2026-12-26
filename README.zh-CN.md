@@ -101,8 +101,10 @@ powershell -ExecutionPolicy Bypass -File engine\build.ps1
 
 | 文档 | 面向读者 | 内容概要 |
 |---|---|---|
-| **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | 引擎研究者 / 审核者 | 全部逆向 Hook 点、5 核碰撞与 AI 管线、等价性证明、RA3 战网/日冕兼容细节与确定性审计指南 |
-| **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)** | 开发者 / 测试者 | 多地图逐函数评测表、日冕对称交错测速数据、`eval_suite.ps1`、`test_determinism.ps1` 与压测图生成器说明 |
+| **[docs/TESTING.md](docs/TESTING.md)** | 测试者 / 复现者 | 跨机器零硬编码配置（`python bench.py setup/doctor/verify/run`）、`benchmarks/runs/` 结果隔离、地图自动生成与日冕测速指南 |
+| **[docs/CONTRIBUTING.md](docs/CONTRIBUTING.md)** | 引擎开发者 | 模块化 `engine/src/` 目录架构、MSVC / CMake 构建方法与 `OptRegistry`（`RA3REVO_REGISTER_OPT`）新增优化函数接口规范 |
+| **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | 引擎研究者 / 审核者 | 全部逆向 Hook 点、5 核碰撞与 AI 管线、等价性证明、RA3 战网/日冕兼容与跨机 P2P 确定性审计 |
+| **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)** | 开发者 / 测试者 | 多地图逐函数评测表、日冕对称交错测速数据与历史迭代记录 |
 
 ---
 
@@ -110,15 +112,30 @@ powershell -ExecutionPolicy Bypass -File engine\build.ps1
 
 ```text
 RA3Revo/
-├── engine/              # 原生 x86 C++ DLL、加载器、编译与评测脚本
-│   ├── RA3RevoEngine.cpp    # 核心 Hook、5 核碰撞/AI 引擎、影子验证器、Auto-ABV
-│   ├── ra3_offsets.h        # 已验证的红警 3 1.12 虚表与调用点偏移
-│   ├── thread_pool.h        # 低功耗 WaitOnAddress 工作线程池
-│   ├── eval_suite.ps1       # 多地图逐函数评测与覆盖率门控确定性验证套件
-│   ├── test_determinism.ps1 # 自动化实机逐字节影子确定性自检脚本
-│   └── bench_auto.ps1       # 自动化 A/B 性能压测与日志分析脚本
-├── docs/                # 架构审计与性能压测详细文档
-├── benchmarks/          # 评测清单、标准压测存档与性能日志
-├── make_stress_map.py   # 纯原生脚本 6 人压测图生成器
-└── ra3_map_io.py        # 无损 RA3 .map RefPack / CkMp 分块读写库
+├── bench.py                 # 统一 Python 3 测试与压测 CLI（setup / doctor / verify / run）
+├── make_stress_map.py       # 纯原生脚本 6 人压测图生成器
+├── ra3_map_io.py            # 无损 RA3 .map RefPack / CkMp 分块读写库
+├── engine/                  # 模块化 Win32 x86 C++ 引擎、加载器与构建配置
+│   ├── build.ps1                # 自动扫描 src/*.cpp 的多核并行 /MP MSVC 编译脚本
+│   ├── CMakeLists.txt           # 标准 CMake Win32 x86 构建配置
+│   ├── ra3_offsets.h            # 已验证的红警 3 1.12 虚表与调用点偏移
+│   ├── thread_pool.h            # 低功耗 WaitOnAddress 线程池 + x87/MXCSR 跨线程同步
+│   ├── ra3revo_inject.cpp       # 独立运行时 DLL 加载器
+│   └── src/
+│       ├── opt_registry.h/.cpp      # PatchContext + OptModuleDesc + RA3REVO_REGISTER_OPT 接口
+│       ├── engine_core.h/.cpp       # 计时器、指标统计、可逆补丁器、VEH 崩溃诊断
+│       ├── dll_main.cpp             # 二进制指纹校验、生命周期 Hook、DllMain 入口
+│       ├── profiler_xray.h/.cpp     # 性能分析 Hook、RA3REVO_XRAY=1 探针、Auto-ABV
+│       ├── opt_collision.cpp        # 5 核碰撞 Stage 1/3 + ObjCollMeta
+│       ├── opt_pathfind.cpp         # Team SSE2 + 小队 0x70CAC0 + 寻路 0x69C160/0x690680
+│       ├── opt_ai_strategy.cpp      # 5 核战略索敌 + 无锁军团质心
+│       ├── opt_ai_build.cpp         # 5 核 TheAI 预评估 + 建造评分/兵力优势/持有查询
+│       ├── opt_build_grid.cpp       # 4 层 5 核建造网格 + Cb_C5F100 早停
+│       ├── opt_unit_events.cpp      # 状态位比对 + 单运动器短路 + LuaEventNugget 过滤
+│       └── opt_spatial_target.cpp   # 隐式四叉树索敌粗筛 + 自适应编队雷达
+├── benchmarks/
+│   ├── suite_manifest.json      # 场景清单、依赖地图声明与逐函数验证门控
+│   ├── saves/                   # 入库的 4 份标准 .RA3Skirmish 压测存档
+│   └── runs/                    # 【gitignore】每次测试完全隔离的输出目录
+└── docs/                    # 测试复现、二次开发、架构审计与性能压测文档
 ```
