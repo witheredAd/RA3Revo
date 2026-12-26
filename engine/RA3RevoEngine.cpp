@@ -2357,6 +2357,26 @@ inline uintptr_t lookupGameLogicObjectMT(uintptr_t gameLogic, uint32_t objId) {
     return 0;
 }
 
+// Pre-warms RA3 Object's 3 lazy-cached fields ([obj+0x48] bits 0/1/2) on Main Thread BEFORE
+// waking worker threads. Eliminates ALL 3 cross-machine P2P Lockstep desync vectors:
+//   - Bit 0 (0x007E2920 getUnitDirectionVector2D): concurrent non-atomic `or [obj+0x48], 1` + fsincos
+//   - Bit 1 (0x007DF6D0 getHeightAboveTerrain): skips recompute when GetCurrentThreadId() != [0x00D075AC]
+//   - Bit 2 (0x007E2A90 getHeightAboveTerrainOrWater): sets bit 2 BEFORE storing [obj+0x5C]
+static inline void prewarmObjectCachesMT(uintptr_t obj) {
+    if (!obj) return;
+    uint8_t fl = *reinterpret_cast<const uint8_t*>(obj + 0x48u);
+    if ((fl & 7u) == 7u) return;
+    if ((fl & 1u) == 0u) {
+        reinterpret_cast<void*(__thiscall*)(void*)>(0x007E2920u)(reinterpret_cast<void*>(obj));
+    }
+    if ((fl & 2u) == 0u) {
+        (void)reinterpret_cast<float(__thiscall*)(void*)>(0x007DF6D0u)(reinterpret_cast<void*>(obj));
+    }
+    if ((fl & 4u) == 0u) {
+        (void)reinterpret_cast<float(__thiscall*)(void*)>(0x007E2A90u)(reinterpret_cast<void*>(obj));
+    }
+}
+
 static const ZoneCandSlice* getOrBuildZoneCandSlice(int32_t zoneId) {
     uint32_t h = static_cast<uint32_t>(static_cast<uint32_t>(zoneId) * 2654435761u) & ZONE_CACHE_MASK;
     for (uint32_t p = 0; p < 64; ++p) {
@@ -2386,6 +2406,7 @@ static const ZoneCandSlice* getOrBuildZoneCandSlice(int32_t zoneId) {
                                     (*reinterpret_cast<uint8_t*>(obj + 0x471) & 1u) == 0 &&
                                     (*reinterpret_cast<uint8_t*>(obj + 0x80) & 1u) == 0) {
                                     if (g_zoneCandCount < MAX_ZONE_CANDS) {
+                                        prewarmObjectCachesMT(obj);
                                         ZoneCand& c = g_zoneCands[g_zoneCandCount++];
                                         c.obj = obj;
                                         c.x   = *reinterpret_cast<const float*>(obj + 0x38);
@@ -2541,6 +2562,7 @@ void __fastcall Hook_Strat_8C8E60(void* self, void*) {
         if (!curTgt) {
             uintptr_t th = *reinterpret_cast<uintptr_t*>(ai + 0x484);
             if (!th) continue;
+            prewarmObjectCachesMT(unit);
             j.targetHandler = th;
             j.ux = *reinterpret_cast<const float*>(unit + 0x38);
             j.uy = *reinterpret_cast<const float*>(unit + 0x3C);
@@ -6897,8 +6919,9 @@ void flushProfilerReport(int64_t nowQpc, uint64_t nowRdtsc) {
             double mtWallMs = g_stats[B_AI_PREPASS_MT_WALL].ticks * g_qpcToMs;
             double mtCpuMs  = mtWorkTicks * g_qpcToMs;
             double speedup  = (mtWallMs > 0.001) ? (mtCpuMs / mtWallMs) : 1.0;
-            fprintf(g_logFile, "MT-Pool: disp=%u items=%u | Wall=%.2fms vs CoreCPU=%.2fms (%.2fx)\n",
-                    mtDisp, mtItems, mtWallMs, mtCpuMs, speedup);
+            fprintf(g_logFile, "MT-Pool: disp=%u items=%u | Wall=%.2fms vs CoreCPU=%.2fms (%.2fx) | FPU=0x%04X MXCSR=0x%04X\n",
+                    mtDisp, mtItems, mtWallMs, mtCpuMs, speedup,
+                    static_cast<unsigned>(g_pool.mainFpuCw()), static_cast<unsigned>(g_pool.mainMxcsr()));
         }
 
         if (g_pathQ.samples > 0) {
@@ -7722,6 +7745,8 @@ void __fastcall Hook_GameEngineUpdate(void* self, void*) {
 }
 
 void __fastcall Hook_GameLogicUpdate(void* self, void*, int phase) {
+    ++g_updModStep;
+    g_emptyTgtDisk.step = 0u;
     int64_t t0 = qpcNow();
     g_origGameLogicUpdate(self, phase);
     int64_t dt = qpcNow() - t0;
@@ -7732,6 +7757,8 @@ void __fastcall Hook_GameLogicUpdate(void* self, void*, int phase) {
 }
 
 void __fastcall Hook_PartitionUpdate(void* self, void*) {
+    ++g_updModStep;
+    g_emptyTgtDisk.step = 0u;
     int64_t t0 = qpcNow();
     g_origPartitionUpdate(self);
     refreshSpatialRelCache();
@@ -8260,6 +8287,8 @@ static void dispatchDirV3(uintptr_t selfColl, uintptr_t otherObj, void* pt, void
 }
 
 void __fastcall Hook_CollisionUpdate(void* self, void*) {
+    ++g_updModStep;
+    g_emptyTgtDisk.step = 0u;
     int64_t tAll0 = qpcNow();
     uintptr_t inner = 0;
     uintptr_t headObj = 0;
@@ -8317,6 +8346,11 @@ void __fastcall Hook_CollisionUpdate(void* self, void*) {
             int64_t tm0 = qpcNow();
             uint32_t nJobs = g_collJobCount;
             uint32_t nMetas = g_objMetaCount;
+            // Pre-warm Object lazy caches ([obj+0x48] bits 0/1/2: dir2D + terrain/water heights)
+            // on Main Thread BEFORE waking workers (eliminates 0x7E2920/0x7DF6D0/0x7E2A90 cross-thread races!).
+            for (uint32_t i = 0; i < nMetas; ++i) {
+                prewarmObjectCachesMT(g_objMeta[i].obj);
+            }
             uint32_t nMetaChunks = std::min<uint32_t>(g_pool.workerCount() + 1u, (nMetas + 63u) / 64u);
             uint32_t nChunks = std::min<uint32_t>(g_pool.workerCount() + 1u, (nJobs + 63u) / 64u);
             CollBatchCtx ctx{g_collJobs, g_objMeta, nJobs, nMetas, nMetaChunks, curFrame, repathWaitFrames, true};
@@ -8458,6 +8492,7 @@ void __fastcall Hook_ShroudUpdate(void* self, void*) {
 
 void __fastcall Hook_TheAIUpdate(void* self, void*) {
     ++g_updModStep;
+    g_emptyTgtDisk.step = 0u;
     g_curPlayerSlot = 0;
     resetZoneCandCache();
     clearBldScoreCaches();
@@ -8471,6 +8506,8 @@ void __fastcall Hook_TheAIUpdate(void* self, void*) {
 }
 
 void __fastcall Hook_PathfindUpdate(void* self, void*) {
+    ++g_updModStep;
+    g_emptyTgtDisk.step = 0u;
     if (g_pathUnlockEnabled.load(std::memory_order_relaxed)) {
         uintptr_t ps = 0;
         uint32_t curCap = 0;
@@ -8516,6 +8553,8 @@ void __fastcall Hook_PathfindUpdate(void* self, void*) {
 }
 
 void __fastcall Hook_ScriptEngineUpdate(void* self, void*) {
+    ++g_updModStep;
+    g_emptyTgtDisk.step = 0u;
     int64_t t0 = qpcNow();
     g_origScriptEngUpdate(self);
     recordSample(B_SCRIPT_ENG, qpcNow() - t0);

@@ -79,6 +79,8 @@ public:
     }
 
     uint32_t workerCount() const { return m_numWorkers; }
+    uint16_t mainFpuCw() const { return m_mainFpuCw; }
+    uint32_t mainMxcsr() const { return m_mainMxcsr; }
 
     // Runs fn(0..count-1, ctx) across worker threads + calling thread (main thread participates!).
     // Returns once all `count` items are complete.
@@ -88,6 +90,16 @@ public:
             for (uint32_t i = 0; i < count; ++i) fn(i, ctx);
             return;
         }
+
+        // Capture Main Thread's exact x87 FPU Control Word (D3D9 sets 24-bit _PC_24 = 0x007F)
+        // and SSE MXCSR control bits (rounding/FTZ/DAZ/masks) so all workers compute bit-exact
+        // floating-point results identical to Main Thread across all CPUs & P2P peers!
+#if defined(_M_IX86)
+        uint16_t cw = 0x027Fu;
+        __asm { fnstcw cw }
+        m_mainFpuCw = cw;
+#endif
+        m_mainMxcsr = _mm_getcsr() & 0xFFC0u;
 
         m_taskFn = fn;
         m_taskCtx = ctx;
@@ -138,6 +150,10 @@ private:
         WorkerPool* self = wc->pool;
 
         uint32_t seenGen = 0;
+#if defined(_M_IX86)
+        uint16_t curCw = 0xFFFFu;
+#endif
+        uint32_t curMxcsr = 0xFFFFFFFFu;
         while (true) {
             uint32_t curGen = self->m_gen.load(std::memory_order_acquire);
             while (curGen == seenGen) {
@@ -148,6 +164,18 @@ private:
             }
             if (self->m_stop.load(std::memory_order_acquire)) return 0;
             seenGen = curGen;
+#if defined(_M_IX86)
+            uint16_t wantCw = self->m_mainFpuCw;
+            if (wantCw != curCw) {
+                __asm { fldcw wantCw }
+                curCw = wantCw;
+            }
+#endif
+            uint32_t wantMxcsr = self->m_mainMxcsr;
+            if (wantMxcsr != curMxcsr) {
+                _mm_setcsr(wantMxcsr);
+                curMxcsr = wantMxcsr;
+            }
             self->drainTasks();
         }
     }
@@ -160,6 +188,8 @@ private:
     std::atomic<uint32_t> m_taskCount{0};
     ParallelTaskFn m_taskFn = nullptr;
     void* m_taskCtx = nullptr;
+    uint16_t m_mainFpuCw = 0x027Fu;
+    uint32_t m_mainMxcsr = 0x1F80u;
 
     uint32_t m_numWorkers = 0;
     HANDLE m_threads[MAX_WORKERS]{};

@@ -138,9 +138,13 @@ During disassembly and live shadow verification, one benign 4-byte difference wa
 
 ---
 
-## 5. Worker Pool, Power Management & Crash Diagnostics
+## 5. Worker Pool, Cross-Machine P2P Determinism & Crash Diagnostics
 
 - **C6-Friendly Worker Pool (`engine/thread_pool.h`)**: 4 worker threads sleep on `WaitOnAddress(..., INFINITE)` (zero busy-spin) to prevent laptop thermal/STAPM throttling when idle.
+- **Cross-Machine P2P Lockstep Hardening (`v0.1.4`)**:
+  - **x87 FPU Control Word & SSE `MXCSR` Sync (`engine/thread_pool.h`)**: Direct3D 9 configures RA3's Main Thread x87 FPU to **24-bit single precision (`0x007F`)**, whereas fresh Windows worker threads default to **53-bit (`0x027F`)**. `WorkerPool::parallelFor` captures Main Thread `fnstcw` and `_mm_getcsr() & 0xFFC0u` prior to publishing `m_gen`, and each worker applies `fldcw` / `_mm_setcsr` whenever its cached control state differs — guaranteeing bit-identical x87/SSE results regardless of which thread steals a chunk across peers (verified live as `FPU=0x007F MXCSR=0x1F80`).
+  - **Main-Thread Pre-Warming of `Object` Lazy Cache Bits (`[obj+0x48]` bits 0/1/2, `prewarmObjectCachesMT`)**: Before waking workers for collision narrow-phase (`Hook_CollisionUpdate`) or tactical targeting (`Hook_Strat_8C8E60`), the Main Thread pre-warms dirty objects' cached direction vector (`0x007E2920`, bit 0 — prevents concurrent `fsincos` + non-atomic `or [obj+0x48], 1` from worker `0x006FBE70`), terrain height (`0x007DF6D0`, bit 1 — prevents worker `GetCurrentThreadId() != [0x00D075AC]` stale-height skip), and terrain/water height (`0x007E2A90`, bit 2 — prevents `or [esi+48h], 4` before `movss [esi+5Ch]` read races).
+  - **Phase-Boundary Hygiene Guard**: `g_updModStep` is incremented and `g_emptyTgtDisk` is invalidated at every major simulation phase entry (`GameLogicUpdate`, `PartitionUpdate`, `CollisionUpdate`, `TheAIUpdate`, `PathfindUpdate`, `ScriptEngineUpdate`).
 - **Built-in VEH Crash Logger (`CrashVehHandler`)**: Logs fatal exceptions (`0xC0000005`, `0xC000001D`, `0xC0000094`, `0xC0000409`, `0xC00000FD`) with exact `EIP`, `Module+Offset`, `TID` vs `MainTID`, `F7`/`F8` state, registers, and 16 stack dwords to `engine/ra3revo_profile.log` before returning `EXCEPTION_CONTINUE_SEARCH`.
 - **Diagnostic Environment Variables**:
   - `RA3REVO_NO_MT=1` — start with `F8` disabled

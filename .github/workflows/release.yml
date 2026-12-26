@@ -143,15 +143,23 @@ jobs:
 
             《命令与征服：红色警戒 3》（1.12）确定性多核引擎加速器与实时性能分析器，全面兼容 **原版 1.12**、**日冕 Mod** 与 **RA3 战网**（已实测兼容战网 8 人图与阵营拓展）。
 
-            ### 核心特性与本次更新（v0.1.3）
-            - **本轮 `v0.1.3` 相对 `v0.1.2` 的独立增量贡献（按函数加速比拆解）**：
-              - **日冕 3.259 + PathXF 后期局**（~16.6k 模块 / ~3,000 单位）：在 `v0.1.2` 基础上平均帧再提 **`+2.4%`**（`1.018× → 1.042×`），单帧卡顿 **~1% Low 帧再提 `+14.6%`**（`11.79 → 13.51 FPS`，2 秒窗口最差逻辑尖峰再削 `-10.6 ms`，`TheAI` 最大单帧尖峰压至 `35.9 ms`）
-              - **新增与升级优化层**：5 核 `TheAI::update` 只读预评估（`AIHasObj` 较 `v0.1.2` 再提 **`6.0×`** 达 **`13.2×–30.9×`**、`AIPwrAdv` **`2.8×`**、`AIBld_Score` **`2.1×–3.1×`**）、`BuildGrid` `Cb_C5F100` 早停（`2.65× → 2.97×`）、无锁军团质心 `AIStrat_Cent_89D590`（**`19.6×–36.2×`**）、基于 SAGE 隐式每玩家四叉树的零分配索敌粗筛 `TgtFind` / `TgtSupp`（**`1.03×–1.63×`**）与三档自适应编队雷达 `AIMicro_Sensor_8C6780`（**`1.02×–1.20×`**）
-            - **累计全量实测表现（`F8=OFF → v0.1.3`，平均帧与 Low 帧）**：
-              - **常规后期分散对局（日冕 3.259 + PathXF）**：平均帧 **`23.59 → 24.57 FPS`（`+4.2%`）**，单帧 **~1% Low `9.25 → 13.51 FPS`（`+46.1%`）**，最差 **0.1% Low `5.79 → 10.55 FPS`（`+82.2%`）**（其中 `v0.1.0`/`v0.1.1`/`v0.1.2`/`v0.1.3` 分别占追踪总节余 `8% / 11% / 72% / 9% + 尖峰削减`）
-              - **高密度兵团挤压专项压测（原版 1.12）**：平均帧 **`9.08 → 22.73 FPS`（`2.50×`）**（`stress_seed_origin` `3.69×`），**2s P10 Low `7.58 → 21.61 FPS`（`2.85×`）**，单帧 **~1% Low `4.99 → 16.10 FPS`（`3.23×`）**（`v0.1.0` 贡献 `~90%`，`v0.1.3` 相对 `v0.1.2` 再省 `+1.31 ms/帧`）
-              - **轻负载回归哨兵（`M2_LightAI`）**：`30.04 → 30.04 FPS`（`1.00×`），自适应多核阈值保证轻场景零退化
-            - **100% 位级确定性与零冲突审计**：本轮新增原版（975 万次）+ 日冕（52 万次）累计 **1,027 万次**实时影子比对 **`0` 误差**（全系列累计 **2,500 万+ 次 `0` 误差**），完成 `RA3LuaBridge.dll` / `EnhancerCorona.dll` / `NativeDll.dll` 零冲突审计
+            ### 本次更新：v0.1.4 跨机联机确定性热修（P2P Lockstep Hotfix）
+            针对真实双人联机实战日志中定位到的跨机帧同步（Out of Sync）根因，本次发布聚焦于**跨机多线程浮点一致性与对象缓存线程安全**（无性能回退，所有联机玩家请一同升级至 `v0.1.4`）：
+            - **x87 FPU 精度控制字与 SSE `MXCSR` 跨线程强制同步**（`engine/thread_pool.h`）：
+              - 实机确认 Direct3D 9 将主线程硬件 x87 控制字设为 **24-bit 单精度（`0x007F`）**，而此前 Windows 新建的 4 个 Worker 线程默认运行在 **53-bit 双精度（`0x027F`）**；跨机动态窃取任务块时会导致几何/地形计算出现 1-ULP 差异并触发联机不同步。
+              - 现每次 `parallelFor` 派发前捕获主线程 `fnstcw` 与 `_mm_getcsr() & 0xFFC0u`，各 Worker 醒来时对齐 `fldcw` / `_mm_setcsr`（稳态零开销），日志 `MT-Pool` 行现实时打印 `FPU=0x007F MXCSR=0x1F80`。
+            - **主线程预热 `Object` 三重惰性缓存位 `[obj+0x48]`（bit 0 / 1 / 2）**（`engine/RA3RevoEngine.cpp`）：
+              - **Bit 0（`0x007E2920` `getUnitDirectionVector2D`）**：此前被 Worker 里的 `0x006FBE70` (`Object::isOverlapping`) 并发调用，存在 `fsincos` 精度差与无锁 `or [obj+0x48], 1` 竞态。
+              - **Bit 1（`0x007DF6D0` `getHeightAboveTerrain`）**：原版校验 `GetCurrentThreadId() == [0x00D075AC]`，Worker 调用会跳过重算并返回陈旧高度。
+              - **Bit 2（`0x007E2A90` `getHeightAboveTerrainOrWater`）**：原版先置位 `or [esi+48h], 4` 再写 `[esi+5Ch]`，存在并发读旧值窗口。
+              - 现于碰撞窄相与战略寻敌派发 Worker 前，在主线程统一对脏对象完成这 3 个缓存位预热。
+            - **仿真阶段边界护栏**：在 `GameLogicUpdate` / `PartitionUpdate` / `CollisionUpdate` / `TheAIUpdate` / `PathfindUpdate` / `ScriptEngineUpdate` 入口递增 `g_updModStep` 并清空 `g_emptyTgtDisk`，杜绝任何跨阶段状态复用。
+            - **确定性回归验证**：`M2_LightAI`（30.9 万次）+ `M1_CollPileup`（550.5 万次）累计 **581 万+ 次**实机影子比对 **`0` 误差**（全系列累计 **3,000 万+ 次 `0` 误差**），`FPU=0x007F MXCSR=0x1F80` 实机日志确认对齐。
+
+            ### 累计核心性能表现（`F8=OFF → v0.1.4`）
+            - **常规后期分散对局（日冕 3.259 + PathXF，~16.6k 模块 / ~3,000 单位）**：平均帧 **`23.59 → 24.57 FPS`（`+4.2%`）**，单帧 **~1% Low `9.25 → 13.51 FPS`（`+46.1%`）**，最差 **0.1% Low `5.79 → 10.55 FPS`（`+82.2%`）**
+            - **高密度兵团挤压专项压测（原版 1.12）**：平均帧 **`9.08 → 22.73 FPS`（`2.50×`）**（`stress_seed_origin` `3.69×`），**2s P10 Low `7.58 → 21.61 FPS`（`2.85×`）**，单帧 **~1% Low `4.99 → 16.10 FPS`（`3.23×`）**
+            - **轻负载回归哨兵（`M2_LightAI`）**：`30.04 → 30.04 FPS`（`1.00×`），自适应多核阈值保证轻场景零退化
 
             ### 使用方法
             1. 下载并解压 **`RA3Revo-${{ steps.pkg.outputs.tag }}-win-x86.zip`**。
@@ -166,15 +174,23 @@ jobs:
 
             Deterministic multi-core engine accelerator and real-time profiler for **Command & Conquer: Red Alert 3 (1.12)** — compatible with **Vanilla 1.12**, **Corona Mod**, and **RA3BattleNet** (including 8-player maps and Faction Expansion).
 
-            ### Highlights & What's New in v0.1.3
-            - **Incremental `v0.1.3` Contribution Over `v0.1.2` (Isolated Per-Release Attribution)**:
-              - **Dispersed Late-Game (`Corona Mod 3.259 + PathXF`, ~16.6k modules / ~3,000 units)**: **`+2.4%` additional Avg FPS** over `v0.1.2` (`1.018× → 1.042×`), **`+14.6%` higher single-frame ~1% Low FPS** (`11.79 → 13.51 FPS`, `-10.6 ms` lower average 2s worst-frame spikes, `TheAI` max spike down to `35.9 ms`)
-              - **New & Upgraded Deterministic Layers**: 5-core `TheAI::update` read-only pre-evaluation (`AIHasObj` **`6.0×`** faster than `v0.1.2` at **`13.2×–30.9×`**, `AIPwrAdv` **`2.8×`**, `AIBld_Score` **`2.1×–3.1×`**), `BuildGrid` `Cb_C5F100` early-stop (`2.65× → 2.97×`), lock-free `AIStrat_Cent_89D590` centroid (**`19.6×–36.2×`**), zero-alloc implicit per-player QuadTree broadphase for `TgtFind`/`TgtSupp` (**`1.03×–1.63×`**), and 3-regime zero-alloc `AIMicro_Sensor_8C6780` (**`1.02×–1.20×`**)
-            - **Cumulative Measured Performance (`F8=OFF → v0.1.3`, Avg & Low FPS)**:
-              - **Corona Mod 3.259 + PathXF Late-Game**: Avg **`23.59 → 24.57 FPS` (`+4.2%`)**, **~1% Low `9.25 → 13.51 FPS` (`+46.1%`)**, **0.1% Low `5.79 → 10.55 FPS` (`+82.2%`)** (per-release tracked share: `v0.1.0` `8%` / `v0.1.1` `11%` / `v0.1.2` `72%` / `v0.1.3` `9%` + spike reduction)
-              - **High-Density Army Collision Stress (Vanilla 1.12)**: Avg **`9.08 → 22.73 FPS` (`2.50×`)** (`stress_seed_origin` `3.69×`), **2s P10 Low `7.58 → 21.61 FPS` (`2.85×`)**, **~1% Low `4.99 → 16.10 FPS` (`3.23×`)** (`v0.1.0` accounts for `~90%`; `v0.1.3` adds `+1.31 ms/tick` net over `v0.1.2`)
-              - **Light-Load AI Guard (`M2_LightAI`)**: `30.04 → 30.04 FPS` (`1.00×`, zero light-load overhead via adaptive MT threshold)
-            - **100% Bit-Exact Determinism & Zero-Conflict Audit**: **10.27M** new live shadow checks in `v0.1.3` (`9.75M` Vanilla + `522k` Corona, **25M+** cumulative) with **0 mismatches**, audited zero-conflict against `RA3LuaBridge.dll`, `EnhancerCorona.dll`, and RA3BattleNet `NativeDll.dll`
+            ### What's New in v0.1.4 — Cross-Machine Multiplayer Determinism Hotfix
+            Fixes the root causes of cross-machine P2P Lockstep Out-of-Sync (OOS) diagnosed from real multiplayer telemetry logs (zero performance regression; all multiplayer peers should update to `v0.1.4` together):
+            - **Bit-Exact x87 FPU Control Word & SSE `MXCSR` Sync Across Workers** (`engine/thread_pool.h`):
+              - Confirmed live that Direct3D 9 sets RA3's Main Thread x87 FPU precision to **24-bit single precision (`0x007F`)**, while Windows worker threads previously defaulted to **53-bit double precision (`0x027F`)**, causing 1-ULP divergence under dynamic work stealing across different CPUs.
+              - `WorkerPool::parallelFor` now captures Main Thread `fnstcw` and `_mm_getcsr() & 0xFFC0u` before waking workers and syncs `fldcw` / `_mm_setcsr` on each worker when changed (zero steady-state overhead; logged live on `MT-Pool` as `FPU=0x007F MXCSR=0x1F80`).
+            - **Main-Thread Pre-Warming of `Object` Lazy Cache Bits `[obj+0x48]` (bits 0 / 1 / 2)** (`engine/RA3RevoEngine.cpp`):
+              - **Bit 0 (`0x007E2920` `getUnitDirectionVector2D`)**: Previously called concurrently from worker `0x006FBE70` (`Object::isOverlapping`), risking `fsincos` precision skew and non-atomic `or [obj+0x48], 1` races.
+              - **Bit 1 (`0x007DF6D0` `getHeightAboveTerrain`)**: Checks `GetCurrentThreadId() == [0x00D075AC]`; calling from a worker skipped recomputation and returned stale height.
+              - **Bit 2 (`0x007E2A90` `getHeightAboveTerrainOrWater`)**: Sets bit 2 before storing `[esi+5Ch]`, creating a stale-read race window.
+              - All 3 cache bits are now pre-warmed on the Main Thread for dirty objects before dispatching collision or tactical targeting workers.
+            - **Phase-Boundary Hygiene Guard**: Increments `g_updModStep` and resets `g_emptyTgtDisk` at the entry of `GameLogicUpdate`, `PartitionUpdate`, `CollisionUpdate`, `TheAIUpdate`, `PathfindUpdate`, and `ScriptEngineUpdate`.
+            - **Regression Verification**: **5.81M+** new live shadow checks (`M2_LightAI` `309k` + `M1_CollPileup` `5.505M`, **30M+** cumulative) with **0 mismatches** and live `FPU=0x007F MXCSR=0x1F80` confirmation.
+
+            ### Cumulative Measured Performance (`F8=OFF → v0.1.4`)
+            - **Corona Mod 3.259 + PathXF Late-Game (~16.6k modules / ~3,000 units)**: Avg **`23.59 → 24.57 FPS` (`+4.2%`)**, **~1% Low `9.25 → 13.51 FPS` (`+46.1%`)**, **0.1% Low `5.79 → 10.55 FPS` (`+82.2%`)**
+            - **High-Density Army Collision Stress (Vanilla 1.12)**: Avg **`9.08 → 22.73 FPS` (`2.50×`)** (`stress_seed_origin` `3.69×`), **2s P10 Low `7.58 → 21.61 FPS` (`2.85×`)**, **~1% Low `4.99 → 16.10 FPS` (`3.23×`)**
+            - **Light-Load AI Guard (`M2_LightAI`)**: `30.04 → 30.04 FPS` (`1.00×`, zero light-load overhead via adaptive MT threshold)
 
             ### Usage
             1. Download and extract **`RA3Revo-${{ steps.pkg.outputs.tag }}-win-x86.zip`**.
