@@ -25,6 +25,7 @@ Works identically in BOTH vanilla RA3 1.12 and Corona Mod.
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import pathlib
 import struct
@@ -92,7 +93,17 @@ MAP_PRESETS: dict[str, dict[str, object]] = {
         "ai_bench": True,
         "wave_interval": 10,
         "wave_scale": 0,
-        "desc": "M3_AIStratOpen: 6P open multi-front dispersed AI combat (AIStrat Target 8C8E60, Team SSE2, WeaponSet/FireWeap)",
+        "spread_spawns": False,
+        "desc": "M3_AIStratOpen: 6P open multi-front pure-AI combat (AIStrat Target 8C8E60, Team SSE2, WeaponSet/FireWeap)",
+    },
+    "m3-open-combat": {
+        "name": "RA3Revo_M3_OpenCombat",
+        "source": r"data\maps\official\map_mp_6_ssmith2\map_mp_6_ssmith2",
+        "ai_bench": False,
+        "wave_interval": 8,
+        "wave_scale": 1,
+        "spread_spawns": True,
+        "desc": "M3_OpenCombat: 6P wide-open dispersed combat with 72 spread-out spawn points (zero chokepoint pileup)",
     },
 }
 
@@ -337,11 +348,225 @@ def make_script(
     return Chunk(cid=script_cid, version=4, data=bytes(body))
 
 
-def build_wave_actions(ck: CkMpFile, wave_scale: int = 1) -> list[Chunk]:
+def _clone_waypoint_object(
+    ck: CkMpFile,
+    template_obj: Chunk,
+    x: float,
+    y: float,
+    wp_name: str,
+    wp_id: int,
+) -> Chunk:
+    """Clone a native `*Waypoints/Waypoint` Object chunk with new (x, y), uniqueID, waypointID, waypointName."""
+    raw = template_obj.data
+    pos = 20
+    tlen = struct.unpack_from("<H", raw, pos)[0]
+    pos += 2 + tlen
+    n_props = struct.unpack_from("<H", raw, pos)[0]
+    pos += 2
+
+    out = bytearray()
+    out.extend(struct.pack("<ffffI", float(x), float(y), 0.0, 0.0, 0))
+    out.extend(raw[20 : 22 + tlen])
+    out.extend(struct.pack("<H", n_props))
+
+    for _ in range(n_props):
+        key_raw = struct.unpack_from("<I", raw, pos)[0]
+        pos += 4
+        ptype = key_raw & 0xFF
+        kname = ck.id_to_str.get(key_raw >> 8, "")
+        out.extend(struct.pack("<I", key_raw))
+
+        if ptype == 0:
+            out.append(raw[pos])
+            pos += 1
+        elif ptype == 1:
+            val = struct.unpack_from("<i", raw, pos)[0]
+            pos += 4
+            if kname == "waypointID":
+                val = wp_id
+            out.extend(struct.pack("<i", val))
+        elif ptype == 2:
+            out.extend(raw[pos : pos + 4])
+            pos += 4
+        elif ptype == 3:
+            slen = struct.unpack_from("<H", raw, pos)[0]
+            pos += 2
+            sval = raw[pos : pos + slen]
+            pos += slen
+            if kname in ("uniqueID", "waypointName"):
+                sval = wp_name.encode("latin1")
+            out.extend(struct.pack("<H", len(sval)))
+            out.extend(sval)
+        elif ptype == 4:
+            slen = struct.unpack_from("<H", raw, pos)[0]
+            pos += 2
+            out.extend(struct.pack("<H", slen))
+            out.extend(raw[pos : pos + slen * 2])
+            pos += slen * 2
+        else:
+            raise ValueError(f"Unsupported Dict prop type {ptype} in Waypoint Object")
+
+    return Chunk(cid=template_obj.cid, version=template_obj.version, data=bytes(out))
+
+
+def inject_spread_waypoints(ck: CkMpFile, per_player: int = 12) -> dict[str, list[str]]:
+    """Place `per_player` widely-spaced, flat-ground spawn waypoints around each Player_N_Start."""
+    hm = ck.get_chunk("HeightMapData")
+    w, h, border = struct.unpack_from("<III", hm.data, 0)
+    grid_bytes = hm.data[len(hm.data) - (w * h * 2) :]
+    elev = struct.unpack(f"<{w * h}H", grid_bytes)
+
+    obj_chunk = ck.get_chunk("ObjectsList")
+    objs = parse_subchunks(obj_chunk.data)
+
+    start_pos: dict[str, tuple[float, float]] = {}
+    template_wp: Chunk | None = None
+    max_wp_id = 0
+    obstacles: list[tuple[float, float]] = []
+
+    for o in objs:
+        ox, oy, _oz, _ang = struct.unpack_from("<ffff", o.data, 0)
+        tlen = struct.unpack_from("<H", o.data, 20)[0]
+        tname = o.data[22 : 22 + tlen].decode("latin1", "ignore")
+        if tname == "*Waypoints/Waypoint":
+            pos = 22 + tlen
+            n_props = struct.unpack_from("<H", o.data, pos)[0]
+            pos += 2
+            wname = ""
+            for _ in range(n_props):
+                key_raw = struct.unpack_from("<I", o.data, pos)[0]
+                pos += 4
+                ptype = key_raw & 0xFF
+                kname = ck.id_to_str.get(key_raw >> 8, "")
+                if ptype == 0:
+                    pos += 1
+                elif ptype == 1:
+                    val = struct.unpack_from("<i", o.data, pos)[0]
+                    pos += 4
+                    if kname == "waypointID" and val > max_wp_id:
+                        max_wp_id = val
+                elif ptype == 2:
+                    pos += 4
+                elif ptype == 3:
+                    slen = struct.unpack_from("<H", o.data, pos)[0]
+                    pos += 2
+                    sval = o.data[pos : pos + slen].decode("latin1", "ignore")
+                    pos += slen
+                    if kname == "waypointName":
+                        wname = sval
+                elif ptype == 4:
+                    slen = struct.unpack_from("<H", o.data, pos)[0]
+                    pos += 2 + slen * 2
+            if wname.startswith("Player_") and wname.endswith("_Start"):
+                start_pos[wname] = (ox, oy)
+                if template_wp is None:
+                    template_wp = o
+        else:
+            obstacles.append((ox, oy))
+
+    if template_wp is None:
+        raise ValueError("No Player_N_Start waypoint template found in ObjectsList")
+
+    min_c = border + 14
+    max_x = w - border - 14
+    max_y = h - border - 14
+
+    def is_flat_open(gx: int, gy: int, h0: int, max_slope: int, max_dh: int, min_obs: float) -> bool:
+        if gx < min_c or gx >= max_x or gy < min_c or gy >= max_y:
+            return False
+        center_h = elev[gy * w + gx]
+        if abs(center_h - h0) > max_dh:
+            return False
+        lo = hi = center_h
+        for dy in range(-2, 3):
+            row = (gy + dy) * w
+            for dx in range(-2, 3):
+                v = elev[row + gx + dx]
+                if v < lo:
+                    lo = v
+                if v > hi:
+                    hi = v
+        if (hi - lo) > max_slope:
+            return False
+        wx, wy = gx * 10.0, gy * 10.0
+        min_obs_sq = min_obs * min_obs
+        for ox, oy in obstacles:
+            dx = wx - ox
+            dy = wy - oy
+            if dx * dx + dy * dy < min_obs_sq:
+                return False
+        return True
+
+    all_placed: list[tuple[float, float]] = list(start_pos.values())
+    new_objs: list[Chunk] = []
+    wp_map: dict[str, list[str]] = {}
+    next_id = max_wp_id + 100
+
+    for p_idx in range(1, 7):
+        base_wp = f"Player_{p_idx}_Start"
+        sx, sy = start_pos[base_wp]
+        gx0 = max(min_c, min(max_x - 1, int(sx / 10.0)))
+        gy0 = max(min_c, min(max_y - 1, int(sy / 10.0)))
+        h0 = elev[gy0 * w + gx0]
+
+        chosen: list[tuple[float, float]] = []
+        for min_spacing, max_slope, max_dh, min_obs in (
+            (170.0, 80, 180, 75.0),
+            (130.0, 120, 260, 55.0),
+            (100.0, 200, 400, 35.0),
+        ):
+            if len(chosen) >= per_player:
+                break
+            min_sp_sq = min_spacing * min_spacing
+            for rad in range(180, 1450, 70):
+                if len(chosen) >= per_player:
+                    break
+                steps = max(16, int((2.0 * math.pi * rad) / 140.0))
+                for si in range(steps):
+                    if len(chosen) >= per_player:
+                        break
+                    ang = (2.0 * math.pi * si) / steps + (p_idx * 0.37)
+                    wx = sx + rad * math.cos(ang)
+                    wy = sy + rad * math.sin(ang)
+                    gx, gy = int(wx / 10.0), int(wy / 10.0)
+                    if not is_flat_open(gx, gy, h0, max_slope, max_dh, min_obs):
+                        continue
+                    if any((wx - px) ** 2 + (wy - py) ** 2 < min_sp_sq for px, py in all_placed):
+                        continue
+                    chosen.append((wx, wy))
+                    all_placed.append((wx, wy))
+
+        names: list[str] = []
+        for k, (wx, wy) in enumerate(chosen):
+            nm = f"RA3Revo_P{p_idx}_Sp{k:02d}"
+            new_objs.append(_clone_waypoint_object(ck, template_wp, wx, wy, nm, next_id))
+            next_id += 1
+            names.append(nm)
+        if not names:
+            names = [base_wp]
+        wp_map[base_wp] = names
+
+    obj_chunk.data = serialize_subchunks([*objs, *new_objs])
+    min_pair = min(
+        math.hypot(a[0] - b[0], a[1] - b[1])
+        for i, a in enumerate(all_placed[len(start_pos) :])
+        for b in all_placed[len(start_pos) + i + 1 :]
+    ) if len(new_objs) >= 2 else 0.0
+    print(f"      Injected {len(new_objs)} spread-out spawn waypoints ({per_player}/player, min spacing={min_pair:.1f} units)")
+    return wp_map
+
+
+def build_wave_actions(
+    ck: CkMpFile,
+    wave_scale: int = 1,
+    spawn_waypoints: dict[str, list[str]] | None = None,
+) -> list[Chunk]:
     acts: list[Chunk] = []
     for _ in range(wave_scale):
         for team_name, wp_name, templates in PLAYER_WAVES:
-            for tmpl in templates:
+            wps = spawn_waypoints.get(wp_name, [wp_name]) if spawn_waypoints else [wp_name]
+            for idx, tmpl in enumerate(templates):
+                target_wp = wps[idx % len(wps)]
                 acts.append(
                     make_action(
                         ck,
@@ -350,7 +575,7 @@ def build_wave_actions(ck: CkMpFile, wave_scale: int = 1) -> list[Chunk]:
                         [
                             pack_param(15, pstr=tmpl),
                             pack_param(3, pstr=team_name),
-                            pack_param(7, pstr=wp_name),
+                            pack_param(7, pstr=target_wp),
                         ],
                     )
                 )
@@ -364,7 +589,9 @@ def inject_stress_scripts(
     wave_interval_sec: int = 5,
     wave_scale: int = 1,
     ai_bench: bool = False,
+    spread_spawns: bool = False,
 ) -> None:
+    spawn_wps = inject_spread_waypoints(ck, per_player=12) if (spread_spawns and not ai_bench) else None
     # 1. One-shot initialization script
     init_actions: list[Chunk] = [
         make_action(ck, 183, "MAP_REVEAL_ALL_PERM", [pack_param(11, pstr="<All Players>")]),
@@ -399,7 +626,7 @@ def inject_stress_scripts(
             )
     # Immediate opening clash wave (skipped in --ai-bench so all armies & teams are real AI-built!)
     if not ai_bench and wave_scale > 0:
-        init_actions.extend(build_wave_actions(ck, wave_scale=wave_scale))
+        init_actions.extend(build_wave_actions(ck, wave_scale=wave_scale, spawn_waypoints=spawn_wps))
 
     init_script = make_script(
         ck,
@@ -427,7 +654,7 @@ def inject_stress_scripts(
         for i in range(1, 7)
     ]
     if not ai_bench and wave_scale > 0:
-        wave_actions.extend(build_wave_actions(ck, wave_scale=wave_scale))
+        wave_actions.extend(build_wave_actions(ck, wave_scale=wave_scale, spawn_waypoints=spawn_wps))
     wave_script = make_script(
         ck,
         "RA3Revo_Wave",
@@ -497,6 +724,7 @@ def build_one_map(
     ai_bench: bool,
     wave_interval: int,
     wave_scale: int,
+    spread_spawns: bool = False,
 ) -> None:
     t0 = time.time()
     map_entry = f"{source_prefix}.map"
@@ -514,7 +742,13 @@ def build_one_map(
         print(f"[2/4] Injecting native vanilla RA3 AIBench scripts (cash refill every {wave_interval}s, zero script units) ...")
     else:
         print(f"[2/4] Injecting native vanilla RA3 stress scripts (interval={wave_interval}s, scale={wave_scale}x = {72 * wave_scale} units/wave) ...")
-    inject_stress_scripts(ck, wave_interval_sec=wave_interval, wave_scale=wave_scale, ai_bench=ai_bench)
+    inject_stress_scripts(
+        ck,
+        wave_interval_sec=wave_interval,
+        wave_scale=wave_scale,
+        ai_bench=ai_bench,
+        spread_spawns=spread_spawns,
+    )
 
     print("[3/4] Serializing & RefPack-compressing map + preview TGA assets ...")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -552,6 +786,7 @@ def main() -> None:
     ap.add_argument("--ai-bench", action="store_true", help="Legacy alias: generate RA3Revo_AIBench on map_mp_6_feasel1")
     ap.add_argument("--wave-interval", type=int, default=None, help="Seconds between waves/refills (default 5, or 10 for --ai-bench)")
     ap.add_argument("--wave-scale", type=int, default=1, help="Multiplier for units per wave (default 1 = 72 units)")
+    ap.add_argument("--spread-spawns", action="store_true", help="Spread spawns across 72 flat-ground waypoints (12/player) to avoid chokepoint jams")
     args = ap.parse_args()
 
     if args.preset is not None:
@@ -567,6 +802,7 @@ def main() -> None:
                 ai_bench=bool(cfg["ai_bench"]),
                 wave_interval=args.wave_interval if args.wave_interval is not None else int(cfg["wave_interval"]),
                 wave_scale=args.wave_scale if (args.wave_scale != 1 or not cfg["ai_bench"]) else int(cfg["wave_scale"]),
+                spread_spawns=bool(cfg.get("spread_spawns", False)) or args.spread_spawns,
             )
         return
 
@@ -579,6 +815,7 @@ def main() -> None:
         ai_bench=args.ai_bench,
         wave_interval=wave_interval,
         wave_scale=args.wave_scale,
+        spread_spawns=args.spread_spawns,
     )
 
 
