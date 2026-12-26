@@ -145,10 +145,18 @@ Setting `RA3REVO_STRESS_TOGGLE=1` automatically toggles `F8` every 3 simulation 
 
 ---
 
-## 6. Stress-Test Map Generator (`make_stress_map.py`)
+## 6. Included Benchmark Savegames & Stress-Test Map Generator (`make_stress_map.py`)
 
-`make_stress_map.py` (backed by `ra3_map_io.py` for lossless RA3 `RefPack` / `CkMp` chunk I/O) generates **`RA3Revo_StressBench`**, a 100% native-script vanilla 6-player stress-test map with zero Lua or mod-asset dependencies:
-- Grants all 6 players unlimited economy/power
-- Periodically spawns heavy mixed combat waves with `TEAM_HUNT`
-- Saturates RA3's engine (`15,000–20,000+ UpdateModule`s and `40,000–60,000+` collision pairs) within ~30–60 seconds so anyone can create reproducible late-game stress savegames.
-- Also supports `--ai-bench` to generate **`RA3Revo_AIBench`** (unlimited cash/power, zero script-spawned units, letting all 6 Brutal AIs build their own bases and teams).
+All 4 reference `.RA3Skirmish` benchmark savegames are included directly in `benchmarks/`:
+- `benchmarks/seed_origin_phase3.RA3Skirmish` — `M1_CollPileup` chokepoint collision stress (`RA3Revo_StressBench`)
+- `benchmarks/stress_seed_origin.RA3Skirmish` — Heavy spawn army collision stress (`RA3Revo_StressBench`)
+- `benchmarks/m2_aibuild_seed.RA3Skirmish` — `M2_LightAI` 6-AI light-load regression guard (`RA3Revo_M2_AIBuildFull`)
+- `benchmarks/corona_pathxf_seed2.RA3Skirmish` — `M4_CoronaReal` Corona Mod 3.259 + PathXF dispersed late-game save (requires Corona Mod 3.259 & `[COR]冈格尼尔1.4_PathXF` map installed locally)
+
+Before loading the 3 Vanilla savegames on a new machine, generate the corresponding custom benchmark maps from your local `MapsMultiplayer.big` via `make_stress_map.py` (backed by `ra3_map_io.py` for lossless RA3 `RefPack` / `CkMp` chunk I/O, zero redistributed EA map assets):
+```powershell
+python make_stress_map.py --preset all
+```
+This installs `RA3Revo_StressBench`, `RA3Revo_M2_AIBuildFull`, and `RA3Revo_M3_AIStratOpen` into `%APPDATA%\Red Alert 3\Maps\`:
+- **`RA3Revo_StressBench`**: Grants all 6 players unlimited economy/power and periodically spawns heavy mixed combat waves with `TEAM_HUNT`, saturating RA3's engine (`15,000–20,000+ UpdateModule`s and `40,000–60,000+` collision pairs) within ~30–60 seconds.
+- **`RA3Revo_M2_AIBuildFull` / `--ai-bench`**: Unlimited cash/power with zero script-spawned units, letting all 6 Brutal AIs build bases and teams organically.
