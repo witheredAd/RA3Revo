@@ -100,10 +100,11 @@ MAP_PRESETS: dict[str, dict[str, object]] = {
         "name": "RA3Revo_M3_OpenCombat",
         "source": r"data\maps\official\map_mp_6_ssmith2\map_mp_6_ssmith2",
         "ai_bench": False,
-        "wave_interval": 8,
+        "wave_interval": 10,
         "wave_scale": 1,
         "spread_spawns": True,
-        "desc": "M3_OpenCombat: 6P wide-open dispersed combat with 72 spread-out spawn points (zero chokepoint pileup)",
+        "oneshot_spawns": True,
+        "desc": "M3_OpenCombat: 6P wide-open combat — 1-shot spread opening army (72 unique waypoints, zero repeat spawns) + pure AI factory production",
     },
 }
 
@@ -562,11 +563,14 @@ def build_wave_actions(
     spawn_waypoints: dict[str, list[str]] | None = None,
 ) -> list[Chunk]:
     acts: list[Chunk] = []
+    wp_cursor: dict[str, int] = {}
     for _ in range(wave_scale):
         for team_name, wp_name, templates in PLAYER_WAVES:
             wps = spawn_waypoints.get(wp_name, [wp_name]) if spawn_waypoints else [wp_name]
-            for idx, tmpl in enumerate(templates):
-                target_wp = wps[idx % len(wps)]
+            cur = wp_cursor.get(wp_name, 0)
+            for tmpl in templates:
+                target_wp = wps[cur % len(wps)]
+                cur += 1
                 acts.append(
                     make_action(
                         ck,
@@ -579,6 +583,7 @@ def build_wave_actions(
                         ],
                     )
                 )
+            wp_cursor[wp_name] = cur
     for team_name, _wp_name, _templates in PLAYER_WAVES:
         acts.append(make_action(ck, 53, "TEAM_HUNT", [pack_param(3, pstr=team_name)]))
     return acts
@@ -590,8 +595,28 @@ def inject_stress_scripts(
     wave_scale: int = 1,
     ai_bench: bool = False,
     spread_spawns: bool = False,
+    oneshot_spawns: bool = False,
 ) -> None:
-    spawn_wps = inject_spread_waypoints(ck, per_player=12) if (spread_spawns and not ai_bench) else None
+    units_per_player = len(PLAYER_WAVES[0][2]) * max(1, wave_scale)
+    spawn_wps = (
+        inject_spread_waypoints(ck, per_player=units_per_player)
+        if (spread_spawns and not ai_bench and wave_scale > 0)
+        else None
+    )
+
+    # Verify strict 1-unit-per-waypoint uniqueness when spread_spawns is enabled
+    if spawn_wps is not None:
+        used_wps: set[str] = set()
+        for _team, base_wp, templates in PLAYER_WAVES:
+            wps = spawn_wps.get(base_wp, [])
+            if len(wps) < len(templates) * wave_scale:
+                raise RuntimeError(
+                    f"Not enough unique flat waypoints for {base_wp}: got {len(wps)}, need {len(templates) * wave_scale}"
+                )
+            for nm in wps:
+                assert nm not in used_wps, f"Duplicate spawn waypoint {nm}"
+                used_wps.add(nm)
+
     # 1. One-shot initialization script
     init_actions: list[Chunk] = [
         make_action(ck, 183, "MAP_REVEAL_ALL_PERM", [pack_param(11, pstr="<All Players>")]),
@@ -611,11 +636,11 @@ def inject_stress_scripts(
                 [pack_param(11, pstr=f"Player_{i}"), pack_param(0, pint=500000)],
             )
         )
-        # IMPORTANT: Do NOT grant +10,000 base power in ai_bench mode!
+        # IMPORTANT: Do NOT grant +10,000 base power in ai_bench or oneshot_spawns mode!
         # In RA3, Power Plants are hard object prerequisites for the tech tree
         # (Refinery -> War Factory -> Tech 2 -> Tech 3 / Superweapons).
         # Free base power makes the AI skip Power Plants and stay stuck at Tier 1!
-        if not ai_bench:
+        if not ai_bench and not oneshot_spawns:
             init_actions.append(
                 make_action(
                     ck,
@@ -636,14 +661,20 @@ def inject_stress_scripts(
         is_one_shot=True,
         delay_eval_sec=0,
         comment=(
-            "RA3Revo AIBench init: reveal map, 500k cash, +10k power (zero script units)"
+            "RA3Revo AIBench init: reveal map, 500k cash (zero script units)"
             if ai_bench
-            else "RA3Revo StressBench init: reveal map, 500k cash, +10k power, opening wave"
+            else (
+                "RA3Revo OpenCombat init: reveal map, 500k cash, 1-shot spread army (zero repeat spawns)"
+                if oneshot_spawns
+                else "RA3Revo StressBench init: reveal map, 500k cash, +10k power, opening wave"
+            )
         ),
     )
 
     # 2. Periodic reinforcement / cash script
-    cash_grant = 100000 if ai_bench else 50000
+    # In oneshot_spawns mode: NEVER re-spawn units on the same coordinates (zero spawn-overlap!).
+    # All subsequent armies are organically produced from AI War Factories / Barracks / Airfields.
+    cash_grant = 100000 if (ai_bench or oneshot_spawns) else 50000
     wave_actions: list[Chunk] = [
         make_action(
             ck,
@@ -653,7 +684,7 @@ def inject_stress_scripts(
         )
         for i in range(1, 7)
     ]
-    if not ai_bench and wave_scale > 0:
+    if not ai_bench and not oneshot_spawns and wave_scale > 0:
         wave_actions.extend(build_wave_actions(ck, wave_scale=wave_scale, spawn_waypoints=spawn_wps))
     wave_script = make_script(
         ck,
@@ -663,8 +694,8 @@ def inject_stress_scripts(
         is_one_shot=False,
         delay_eval_sec=wave_interval_sec,
         comment=(
-            f"RA3Revo AIBench cash refill every {wave_interval_sec}s"
-            if ai_bench
+            f"RA3Revo cash refill every {wave_interval_sec}s (zero script unit spawns)"
+            if (ai_bench or oneshot_spawns)
             else f"RA3Revo StressBench periodic wave every {wave_interval_sec}s"
         ),
     )
@@ -725,6 +756,7 @@ def build_one_map(
     wave_interval: int,
     wave_scale: int,
     spread_spawns: bool = False,
+    oneshot_spawns: bool = False,
 ) -> None:
     t0 = time.time()
     map_entry = f"{source_prefix}.map"
@@ -740,6 +772,11 @@ def build_one_map(
 
     if ai_bench:
         print(f"[2/4] Injecting native vanilla RA3 AIBench scripts (cash refill every {wave_interval}s, zero script units) ...")
+    elif oneshot_spawns:
+        print(
+            f"[2/4] Injecting native vanilla RA3 OpenCombat scripts "
+            f"(1-shot spread army={72 * wave_scale} units on unique waypoints, cash refill every {wave_interval}s, ZERO repeat spawns) ..."
+        )
     else:
         print(f"[2/4] Injecting native vanilla RA3 stress scripts (interval={wave_interval}s, scale={wave_scale}x = {72 * wave_scale} units/wave) ...")
     inject_stress_scripts(
@@ -748,6 +785,7 @@ def build_one_map(
         wave_scale=wave_scale,
         ai_bench=ai_bench,
         spread_spawns=spread_spawns,
+        oneshot_spawns=oneshot_spawns,
     )
 
     print("[3/4] Serializing & RefPack-compressing map + preview TGA assets ...")
@@ -786,7 +824,8 @@ def main() -> None:
     ap.add_argument("--ai-bench", action="store_true", help="Legacy alias: generate RA3Revo_AIBench on map_mp_6_feasel1")
     ap.add_argument("--wave-interval", type=int, default=None, help="Seconds between waves/refills (default 5, or 10 for --ai-bench)")
     ap.add_argument("--wave-scale", type=int, default=1, help="Multiplier for units per wave (default 1 = 72 units)")
-    ap.add_argument("--spread-spawns", action="store_true", help="Spread spawns across 72 flat-ground waypoints (12/player) to avoid chokepoint jams")
+    ap.add_argument("--spread-spawns", action="store_true", help="Spread spawns across unique flat-ground waypoints (1 unit/waypoint) to avoid overlap")
+    ap.add_argument("--oneshot-spawns", action="store_true", help="Spawn initial spread army once at match start only (periodic script only refills cash)")
     args = ap.parse_args()
 
     if args.preset is not None:
@@ -803,6 +842,7 @@ def main() -> None:
                 wave_interval=args.wave_interval if args.wave_interval is not None else int(cfg["wave_interval"]),
                 wave_scale=args.wave_scale if (args.wave_scale != 1 or not cfg["ai_bench"]) else int(cfg["wave_scale"]),
                 spread_spawns=bool(cfg.get("spread_spawns", False)) or args.spread_spawns,
+                oneshot_spawns=bool(cfg.get("oneshot_spawns", False)) or args.oneshot_spawns,
             )
         return
 
@@ -816,6 +856,7 @@ def main() -> None:
         wave_interval=wave_interval,
         wave_scale=args.wave_scale,
         spread_spawns=args.spread_spawns,
+        oneshot_spawns=args.oneshot_spawns,
     )
 
 
